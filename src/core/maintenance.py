@@ -132,10 +132,19 @@ def clear_redundant(root):
             t=load(p).get('token')
             if not isinstance(t,str) or not TOKEN.fullmatch(t): raise ValueError('Invalid recovery pointer')
             keep.add(t)
+    removed=0; skipped=0
     for q in rootpath(root).glob('tx-*'):
         if q.name[3:] in keep or unsafe(q) or not q.is_dir(): continue
         if not TOKEN.fullmatch(q.name[3:]): continue
-        if phase(q) in ('committed','rolled-back','abandoned','staging'): shutil.rmtree(q)
+        try:
+            state=phase(q)
+        except (OSError,ValueError,KeyError,TypeError):
+            skipped+=1; continue  # Unknown transaction: do not delete or trust it.
+        if state not in ('committed','rolled-back','abandoned','staging'):
+            skipped+=1; continue
+        try: shutil.rmtree(q); removed+=1
+        except OSError: skipped+=1
+    return removed,skipped
 def recent_logs(root,limit=200,bytes_limit=256*1024):
     lines=[]; remaining=bytes_limit
     for p in sorted(log_paths(root),key=lambda x:x.stat().st_mtime,reverse=True):

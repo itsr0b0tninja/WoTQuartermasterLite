@@ -83,7 +83,9 @@ class Window(QMainWindow):
         self.stack=QStackedWidget(); self.pages={}; l.addWidget(self.stack,1)
         for n,(title,version) in PAGES.items():
             page=self.advisor() if n=='Advisor' else make_settings(self,label,panel) if n=='App Settings' else self.placeholder(title,'Gameplay settings will be added with their features' if n=='Program Settings' else version)
-            area=QScrollArea(); area.setWidgetResizable(True); area.setWidget(page)
+            if n=='App Settings': area=page
+            else:
+                area=QScrollArea(); area.setWidgetResizable(True); area.setWidget(page)
             self.pages[n]=area; self.stack.addWidget(area)
         self.navigate('Advisor')
         self.statusBar().showMessage(settings.warning or 'Application ready • Development foundation')

@@ -7,7 +7,7 @@ import zipfile
 import stat
 
 ROOT=Path(__file__).resolve().parents[1]
-RELEASE='https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.3/'
+RELEASE='https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.4/'
 def build(dist):
     dist=Path(dist); dist.mkdir(parents=True,exist_ok=True)
     source=ROOT/'module-src'/'dummy'
@@ -31,7 +31,7 @@ def manifest(dist):
     meta=json.loads((ROOT/'module-src'/'dummy'/'module.json').read_text())
     meta.pop('entry_point')
     meta.update(asset(package),description='Temporary official test module for installation, loading and update testing.',required=True)
-    app=asset(dist/'WoTQuartermasterLite.exe')|{'version':'0.1.3','description':'Official software updater, module updates and recovery.'}
+    app=asset(dist/'WoTQuartermasterLite.exe')|{'version':'0.1.4','description':'Official software updater, module updates and recovery.'}
     result={'schema':1,'app':app,'modules':[meta]}
     (dist/'components.json').write_text(json.dumps(result,sort_keys=True,indent=2)+'\n',encoding='utf-8')
     (dist/'WoTQuartermasterLite.exe.sha256').write_text(app['sha256']+'  WoTQuartermasterLite.exe\n',encoding='ascii')

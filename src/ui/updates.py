@@ -25,7 +25,7 @@ class Updates:
         self.poller=QTimer(window); self.poller.setInterval(50); self.poller.timeout.connect(self.poll)
         self.schedule=QTimer(window); self.schedule.setInterval(60000); self.schedule.timeout.connect(self.tick)
         window.update_check.clicked.connect(lambda:self.check(True))
-        window.update_indicator.clicked.connect(lambda:window.navigate('App Settings'))
+        window.update_indicator.clicked.connect(lambda:(window.navigate('App Settings'),window.select_settings('updates')))
         window.update_action.clicked.connect(self.action)
         window.update_cancel.clicked.connect(self.cancel_stage)
         try:
@@ -51,6 +51,8 @@ class Updates:
         status=result.get('status')
         if status=='success' and self.window.settings.values['notify_success']=='yes':
             self.message('Update successful','Quartermaster Lite '+result.get('version',VERSION)+' and its updated components are ready.')
+        elif status=='restored':
+            self.message('Previous version restored','Quartermaster Lite '+result.get('version',VERSION)+' was restored at your request.')
         elif status=='failed':
             self.message('Update not installed','The previous working installation was retained or restored. See the local log for details.')
         elif status=='recovery-blocked':
@@ -174,10 +176,10 @@ class Updates:
             if plan['app'] or plan['changes']:
                 key=bundle_key(plan)
                 last=previous_result(self.root)
-                failed=(last.get('bundle')==key or last.get('token')==key[:32]) and last.get('status') in ('failed','recovery-blocked')
+                failed=(last.get('bundle')==key or last.get('token')==key[:32]) and last.get('status') in ('failed','recovery-blocked','restored')
                 self.available=plan
-                self.window.module_status('Update previously failed — manual retry available' if failed else 'Updates available')
-                self.render('Previous update failed; manual retry available' if failed else 'Software updates available')
+                self.window.module_status('Update held — manual retry available' if failed else 'Updates available')
+                self.render('Previous version retained; manual retry available' if failed else 'Software updates available')
                 if self.manual or (key not in self.notified and not failed):
                     self.notified.add(key)
                     if not self.smoke and not failed and self.window.settings.values['download_mode']=='auto': self.download()

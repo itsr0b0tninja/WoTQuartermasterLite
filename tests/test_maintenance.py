@@ -98,8 +98,12 @@ class MaintenanceTests(unittest.TestCase):
         a=rootpath(self.root,'tx-'+'a'*32); a.mkdir(); phase(a,'committed')
         b=rootpath(self.root,'tx-'+'b'*32); b.mkdir(); phase(b,'abandoned')
         save_json(rootpath(self.root,'previous.json'),{'token':'a'*32})
-        clear_redundant(self.root)
+        c=rootpath(self.root,'tx-'+'c'*32); c.mkdir()  # missing state.json
+        d=rootpath(self.root,'tx-'+'d'*32); d.mkdir(); (d/'state.json').write_text('invalid')
+        e=rootpath(self.root,'tx-'+'e'*32); e.mkdir(); phase(e,'health')
+        self.assertEqual(clear_redundant(self.root),(1,3))
         self.assertTrue(a.exists()); self.assertFalse(b.exists())
+        self.assertTrue(c.exists()); self.assertTrue(d.exists()); self.assertTrue(e.exists())
         self.assertEqual(data.read_text(),'keep')
         self.assertGreater(storage(self.root)['components'],0)
 if __name__=='__main__': unittest.main()

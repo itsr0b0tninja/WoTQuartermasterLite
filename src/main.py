@@ -41,7 +41,7 @@ def main(argv=None):
     parser.add_argument('--fixture-manifest-sha')
     parser.add_argument('--expect-module',choices=('yes','no'))
     parser.add_argument('--update-smoke',choices=('stage','now'))
-    parser.add_argument('--maintenance-smoke',choices=('exercise','rollback'))
+    parser.add_argument('--maintenance-smoke',choices=('exercise','rollback','rollback-normal'))
     parser.add_argument('--update-helper')
     parser.add_argument('--update-health')
     args=parser.parse_args(argv)

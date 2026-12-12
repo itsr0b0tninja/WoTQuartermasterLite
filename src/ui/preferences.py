@@ -6,27 +6,73 @@ from pathlib import Path
 import queue
 import threading
 import time
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, QEvent
 from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
-    QComboBox,QCheckBox,QMessageBox,QPlainTextEdit,QFileDialog)
+    QComboBox,QCheckBox,QMessageBox,QPlainTextEdit,QFileDialog,QStackedWidget,QScrollArea,QButtonGroup,QSizePolicy,QGridLayout,QLayout)
 from core.foundation import DEFAULTS,CATEGORIES,VERSION,setup_logging,log_paths,prune_logs
 from core.modules import compatible,parse_json,read_limited,loadable,order,version
 from core.maintenance import (backup_due,create_backup,inspect_backup,backup_path,stage_restore,
     restore_marker,storage,clear_cache,clear_redundant,recent_logs,export_logs,summary)
 from core.updater import can_install,prepare_previous,start_helper,previous_plan,rootpath,pending
 
+CATEGORIES_UI=(('appearance','Appearance'),('updates','Updates'),('modules','Modules'),
+    ('diagnostics','Diagnostics'),('logs','Logging'),('storage','Storage'),('recovery','Backup & recovery'))
+
+class ResponsivePanels(QWidget):
+    def __init__(self):
+        super().__init__(); self.grid=QGridLayout(self); self.grid.setContentsMargins(0,0,0,0); self.grid.setSpacing(12); self.grid.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.panels=[]; self.columns=0
+    def add(self,frame):
+        self.panels.append(frame); self.arrange()
+    def arrange(self,width=None):
+        columns=2 if (self.width() if width is None else width)>=850 and len(self.panels)>1 else 1
+        if columns==self.columns and self.grid.count()==len(self.panels): return
+        while self.grid.count(): self.grid.takeAt(0)
+        self.columns=columns
+        for i,frame in enumerate(self.panels): self.grid.addWidget(frame,i//columns,i%columns,Qt.AlignmentFlag.AlignTop)
+        self.grid.setColumnStretch(0,1); self.grid.setColumnStretch(1,1 if columns==2 else 0)
+    def eventFilter(self,obj,event):
+        if event.type()==QEvent.Type.Resize: self.arrange(event.size().width())
+        return super().eventFilter(obj,event)
+
 def make_settings(w,label,panel):
-    page=QWidget(); outer=QVBoxLayout(page); outer.setContentsMargins(16,16,16,16)
-    w.controls={}; w.setting_sections={}; w.maintenance_buttons=[]
+    page=QWidget(); outer=QHBoxLayout(page); outer.setContentsMargins(16,16,16,16); outer.setSpacing(14)
+    w.controls={}; w.setting_sections={}; w.maintenance_buttons=[]; w.settings_pages={}; w.settings_nav={}
+    sidebar=QWidget(); sidebar.setFixedWidth(190); side=QVBoxLayout(sidebar); side.setContentsMargins(0,0,0,0); side.setSpacing(6)
+    side.addWidget(label('App Settings','heading')); group=QButtonGroup(page); group.setExclusive(True)
+    stack=QStackedWidget(); w.settings_stack=stack; outer.addWidget(sidebar); outer.addWidget(stack,1)
+    for key,title in CATEGORIES_UI:
+        nav=QPushButton(title); nav.setCheckable(True); nav.setStyleSheet('text-align:left; padding:10px;')
+        group.addButton(nav); side.addWidget(nav); w.settings_nav[key]=nav
+        content=QWidget(); layout=QVBoxLayout(content); layout.setContentsMargins(0,0,0,0); layout.setSpacing(12)
+        layout.addWidget(label(title,'heading')); panels=ResponsivePanels(); layout.addWidget(panels); layout.addStretch()
+        scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(content); scroll.viewport().installEventFilter(panels); stack.addWidget(scroll)
+        w.settings_pages[key]=(scroll,panels)
+        nav.clicked.connect(lambda checked=False,k=key: w.select_settings(k))
+    side.addStretch()
+    def select(key):
+        w.settings_category=key; stack.setCurrentWidget(w.settings_pages[key][0]); w.settings_nav[key].setChecked(True)
+        if getattr(w,'maintenance',None): w.maintenance.opened()
+    w.select_settings=select
     def section(title,key):
-        frame,b=panel(title); outer.addWidget(frame); w.setting_sections[key]=b; return b
+        frame,b=panel(title); frame.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        w.settings_pages[key][1].add(frame); w.setting_sections.setdefault(key,b); return b
     def button(b,name,text):
-        v=QPushButton(text); v.setObjectName(name); b.addWidget(v); setattr(w,name,v); return v
+        v=QPushButton(text); v.setObjectName(name); v.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed)
+        b.addWidget(v); setattr(w,name,v); return v
+    def actions(b,items,maintenance=False):
+        # Compact controls in small rows; no forced full-width buttons.
+        for i in range(0,len(items),2):
+            row=QHBoxLayout(); row.setSpacing(8)
+            for name,title in items[i:i+2]:
+                v=QPushButton(title); v.setObjectName(name); row.addWidget(v); setattr(w,name,v)
+                if maintenance: w.maintenance_buttons.append(v)
+            row.addStretch(); b.addLayout(row)
     def choice(b,key,name,opts):
-        row=QHBoxLayout(); row.addWidget(label(name)); row.addStretch()
+        b.addWidget(label(name,'muted'))
         control=QComboBox(); control.setObjectName(key)
         for title,value in opts: control.addItem(title,value)
-        control.setCurrentIndex(control.findData(w.settings.values[key])); row.addWidget(control); b.addLayout(row)
+        control.setCurrentIndex(control.findData(w.settings.values[key])); b.addWidget(control)
         w.controls[key]=control
         control.currentIndexChanged.connect(lambda _index,k=key,c=control:save(w,k,c.currentData()))
     def flag(b,key,name):
@@ -34,45 +80,58 @@ def make_settings(w,label,panel):
         b.addWidget(control); w.controls[key]=control
         control.toggled.connect(lambda on,k=key:save(w,k,'yes' if on else 'no'))
     def reset(b,key):
-        button(b,'reset_'+key,'Restore '+key+' defaults').clicked.connect(lambda:reset_category(w,key))
-    b=section('Appearance and layout','appearance')
+        actions(b,[('reset_'+key,'Restore defaults')]); getattr(w,'reset_'+key).clicked.connect(lambda:reset_category(w,key))
+    b=section('Advisor layout','appearance')
     choice(b,'advisor_side','Activity Advisor position',[('Left','left'),('Right','right')])
+    b.addWidget(label('The session and last-match panels occupy the opposite side.','muted'))
+    b=section('Window behaviour','appearance')
     flag(b,'restore_position','Restore window position'); flag(b,'restore_size','Restore window size'); flag(b,'restore_page','Restore last selected page'); reset(b,'appearance')
-    b=section('Software updates','updates')
+    b=section('Software status','updates')
     b.addWidget(label('Application version: '+VERSION))
-    flag(b,'auto_updates','Automatically check for updates')
-    choice(b,'update_interval','Check interval',[(str(n)+' hours' if n!=168 else '7 days',str(n)) for n in (12,24,48,168)])
-    choice(b,'download_mode','Download behaviour',[('Ask before downloading','ask'),('Download automatically','auto')])
-    flag(b,'notify_success','Notify when updates install successfully')
     w.update_modules=label('Installed modules: —','muted'); b.addWidget(w.update_modules)
     w.update_checked=label('Last checked: Not yet checked','muted'); b.addWidget(w.update_checked)
     w.update_status=label('Ready','muted'); b.addWidget(w.update_status)
     w.update_details=label('','muted'); b.addWidget(w.update_details)
-    button(b,'update_check','Check for updates')
-    button(b,'update_action','Download updates').hide(); button(b,'update_cancel','Cancel download').hide(); reset(b,'updates')
+    actions(b,[('update_check','Check for updates'),('update_action','Download updates'),('update_cancel','Cancel download')])
+    w.update_action.hide(); w.update_cancel.hide()
+    b=section('Update preferences','updates')
+    flag(b,'auto_updates','Automatically check for updates')
+    choice(b,'update_interval','Check interval',[(str(n)+' hours' if n!=168 else '7 days',str(n)) for n in (12,24,48,168)])
+    choice(b,'download_mode','Download behaviour',[('Ask before downloading','ask'),('Download automatically','auto')])
+    flag(b,'notify_success','Notify when updates install successfully'); reset(b,'updates')
     w.controls['update_interval'].setEnabled(w.settings.values['auto_updates']=='yes')
     b=section('Installed modules','modules')
     w.module_details=label('Module information not yet available','muted'); b.addWidget(w.module_details)
+    b=section('Module maintenance','modules')
     w.module_select=QComboBox(); b.addWidget(w.module_select)
-    for name,title in [('verify_module','Verify selected module'),('verify_all','Verify all modules'),('repair_module','Repair selected module'),('repair_all','Repair affected modules')]:
-        w.maintenance_buttons.append(button(b,name,title))
-    b=section('Diagnostics and logs','logs')
+    actions(b,[('verify_module','Verify selected'),('repair_module','Repair selected'),('verify_all','Verify all'),('repair_all','Repair affected')],True)
+    b=section('System information','diagnostics')
+    w.diagnostic_details=label('Refresh diagnostics to measure this installation','muted'); b.addWidget(w.diagnostic_details)
+    actions(b,[('refresh_diag','Refresh'),('copy_diag','Copy diagnostics')],True)
+    b=section('Recent warnings and errors','diagnostics')
+    w.diagnostic_errors=label('No diagnostic sample yet','muted'); b.addWidget(w.diagnostic_errors)
+    b=section('Log preferences','logs')
     choice(b,'log_level','Logging level',[(n,n) for n in ('Minimal','Normal','Debug')])
     choice(b,'log_days','Log retention',[(str(n)+' days',str(n)) for n in (3,7,14,30)])
     choice(b,'log_limit','Maximum combined log storage',[(str(n)+' MB',str(n)) for n in (5,10,25,50)])
     reset(b,'logs')
-    for name,title in [('view_logs','View recent logs'),('open_logs','Open logs folder'),('copy_diag','Copy diagnostics'),('export_logs','Export logs (TXT)'),('clear_logs','Clear historical logs')]:
-        w.maintenance_buttons.append(button(b,name,title))
-    w.diagnostic_details=label('Refresh diagnostics to measure this installation','muted'); b.addWidget(w.diagnostic_details)
-    w.maintenance_buttons.append(button(b,'refresh_diag','Refresh diagnostics'))
-    w.log_view=QPlainTextEdit(); w.log_view.setReadOnly(True); w.log_view.setMaximumBlockCount(250); w.log_view.setMinimumHeight(160); w.log_view.hide(); b.addWidget(w.log_view)
-    b=section('Local storage and recovery','storage')
+    b=section('Local logs','logs')
+    w.log_view=QPlainTextEdit(); w.log_view.setReadOnly(True); w.log_view.setMaximumBlockCount(250); w.log_view.setMinimumHeight(180); w.log_view.hide(); b.addWidget(w.log_view)
+    actions(b,[('view_logs','View / refresh'),('open_logs','Open folder'),('export_logs','Export TXT'),('clear_logs','Clear logs')],True)
+    b=section('Disk usage','storage')
     w.storage_details=label('Refresh to calculate disk usage','muted'); b.addWidget(w.storage_details)
+    actions(b,[('refresh_storage','Refresh'),('open_root','Open folder')],True)
+    b=section('Storage maintenance','storage')
+    b.addWidget(label('Only replaceable cache and verified redundant update files are removed.','muted'))
+    actions(b,[('clean_cache','Clear cache'),('clean_updates','Clean updates')],True)
+    b=section('User data backup','recovery')
     w.backup_details=label('Latest verified backup: checking…','muted'); b.addWidget(w.backup_details)
     b.addWidget(label('One verified settings/preferences backup every 24 hours. No historical backup collection.','muted'))
-    for name,title in [('open_root','Open installation folder'),('refresh_storage','Refresh storage information'),('clean_cache','Clear temporary cache'),('clean_updates','Remove redundant update files'),('backup_now','Replace rolling backup now'),('restore_backup','Restore latest backup'),('rollback_previous','Restore previous software version')]:
-        w.maintenance_buttons.append(button(b,name,title))
-    outer.addStretch()
+    actions(b,[('backup_now','Replace backup now'),('restore_backup','Restore backup')],True)
+    b=section('Software recovery','recovery')
+    b.addWidget(label('Restore only the immediately previous verified working software version. Your preferences are retained.','muted'))
+    actions(b,[('rollback_previous','Restore previous version')],True)
+    select('appearance')
     return page
 
 def save(w,key,value):
@@ -174,9 +233,10 @@ class Maintenance:
         if self.thread: self.thread.join(timeout=8)
     def opened(self):
         self.refresh_modules()
-        if not self.opened_once and not self.updates.busy and not self.busy and not self.updates.health and not self.smoke:
-            self.opened_once=True
-            QTimer.singleShot(0,self.refresh)
+        if self.updates.busy or self.busy or self.updates.health or self.smoke: return
+        key=self.w.settings_category
+        if key=='diagnostics': QTimer.singleShot(0,lambda:self.diagnostics(False) if self.w.settings_category=='diagnostics' else None)
+        elif key in ('storage','recovery'): QTimer.singleShot(0,self.refresh)
     def entries(self):
         return self.updates.remote|self.updates.entries|self.runtime.loaded
     def refresh_modules(self):
@@ -243,7 +303,7 @@ class Maintenance:
     def diagnostics(self,copy):
         loaded=dict(self.runtime.loaded); failed=tuple(self.runtime.failed); status=self.w.update_status.text()
         def done(text):
-            self.w.diagnostic_details.setText(text)
+            self.show_diagnostics(text)
             if copy: QApplication.clipboard().setText(text); self.w.module_status('Diagnostic summary copied')
         self.start('Preparing diagnostics',lambda:summary(self.root,loaded,failed,status)+'\n'+metrics(),done,True)
     def export(self):
@@ -268,15 +328,29 @@ class Maintenance:
             except Exception: meta=None
             return storage(self.root),meta,summary(self.root,loaded,failed,status)+'\n'+metrics()
         def done(result):
-            sizes,meta,diag=result; self.w.diagnostic_details.setText(diag)
+            sizes,meta,diag=result; self.show_diagnostics(diag)
             self.w.storage_details.setText(f"Total: {sum(sizes.values())/1024**2:.2f} MiB\n"+'\n'.join(f'{k}: {v/1024**2:.2f} MiB' for k,v in sizes.items()))
             self.show_backup(meta)
         self.start('Measuring local storage',job,done,True)
+    def show_diagnostics(self,text):
+        head,_,errors=text.partition('Recent warnings/errors:')
+        # Resource samples belong to system information, not the error panel.
+        if 'Application RAM:' in errors:
+            errors,sep,metrics=errors.partition('Application RAM:')
+            head=head.rstrip()+'\n'+sep+metrics
+        self.w.diagnostic_details.setText(head.strip())
+        self.w.diagnostic_errors.setText(errors.strip() or 'No recent warnings or errors')
     def show_backup(self,meta):
         self.w.backup_details.setText('Latest verified backup: '+datetime.fromtimestamp(meta['created']).strftime('%d/%m/%Y %H:%M') if meta else 'No verified backup available')
     def clean(self,updates):
         if not self.confirm('Storage maintenance','Remove redundant update files?' if updates else 'Remove temporary module cache?'): return
-        self.start('Cleaning replaceable files',lambda:(clear_redundant if updates else clear_cache)(self.root),lambda _:self.refresh())
+        def done(value):
+            if updates:
+                removed,skipped=value
+                if skipped: self.store.log.warning('UPDATE_CLEANUP_SKIPPED %s unverified transaction(s)',skipped)
+                self.w.module_status(f'Cleanup complete: {removed} removed, {skipped} unverified retained')
+            else: self.w.module_status('Cache cleanup complete')
+        self.start('Cleaning replaceable files',lambda:(clear_redundant if updates else clear_cache)(self.root),done)
     def backup(self,manual):
         if manual and not self.confirm('Replace rolling backup','Replace the current backup with a verified snapshot of current settings and module preferences?'): return
         def job():
@@ -305,6 +379,9 @@ class Maintenance:
 def smoke_settings(w):
     """Compiled baseline smoke exercises real preference controls and reset."""
     w.navigate('App Settings')
+    for key,title in CATEGORIES_UI:
+        w.settings_nav[key].click(); assert w.settings_stack.currentWidget() is w.settings_pages[key][0]
+    w.select_settings('appearance')
     original=w.settings.values.copy()
     c=w.controls['advisor_side']; c.setCurrentIndex(c.findData('right'))
     assert w.advisor_row.itemAt(0).widget() is w.stats_panel
@@ -318,8 +395,8 @@ def smoke_settings(w):
 def compiled_maintenance_smoke(w,store,runtime,updates,mode):
     """Exercise actual packaged settings, repair, backup and prior-version helper."""
     root=store.root
-    if mode=='rollback':
-        plan=prepare_previous(root,store)
+    if mode in ('rollback','rollback-normal'):
+        plan=prepare_previous(root,store,normal=(mode=='rollback-normal'))
         assert plan['new_app']==VERSION
         start_helper(root,plan['token'])
         return

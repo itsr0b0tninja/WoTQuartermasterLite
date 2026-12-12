@@ -181,6 +181,8 @@ def stage(root,plan,store,transport,cancel,status,smoke=False):
     payload=checked_path(tx,'payload'); payload.mkdir(exist_ok=True)
     phase(tx,'staging')
     checked_path(tx,'healthy.json').unlink(missing_ok=True)
+    checked_path(tx,'manual.json').unlink(missing_ok=True)
+    checked_path(tx,'manual-runner.exe').unlink(missing_ok=True)
     items=([plan['app']] if plan['app'] else [])+list(plan['changes'].values())
     total=sum(e['size'] for e in items); done=0; last_progress=0.0
     def progress(name,n,size):
@@ -280,18 +282,33 @@ def result(root,plan,status,message):
         'status':status,'message':str(message)[:500],'version':plan['new_app'] if status=='success' else plan['old_app'],'time':time.time()})
 
 def previous_result(root):
-    try: return load(rootpath(root,'result.json'))
+    try:
+        obj=load(rootpath(root,'result.json'))
+        if obj.get('outcome')=='restored': obj['status']='restored'
+        return obj
     except (OSError,ValueError): return {}
 
 def launch(root,exe,*args):
     env=os.environ.copy(); env['PYINSTALLER_RESET_ENVIRONMENT']='1'
-    return subprocess.Popen([str(exe),'--root',str(root),*args],cwd=str(root),env=env,
+    command=[str(exe),*(['--root',str(root),*args] if args else [])]
+    return subprocess.Popen(command,cwd=str(root),env=env,
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+
+def manual_marker(root,plan):
+    tx=txpath(root,plan['token']); marker=checked_path(tx,'manual.json')
+    if not marker.exists(): return None
+    obj=load(marker)
+    if obj!={'schema':1,'digest':digest(plan),'normal':obj.get('normal')} or type(obj.get('normal')) is not bool:
+        raise ValueError('Invalid manual recovery request')
+    if not file_matches(checked_path(tx,'manual-runner.exe'),plan['app'] or plan['runner']):
+        raise ValueError('Manual recovery helper verification failed')
+    return obj
 
 def start_helper(root,token):
     if not can_install(root): raise ValueError('Run the portable Windows EXE with its original filename')
-    p=read_plan(root,token); runner=checked_path(txpath(root,token),'runner.exe')
-    if not file_matches(runner,p['runner']): raise ValueError('Recovery executable damaged')
+    p=read_plan(root,token); manual=manual_marker(root,p)
+    runner=checked_path(txpath(root,token),'manual-runner.exe' if manual else 'runner.exe')
+    if not file_matches(runner,(p['app'] or p['runner']) if manual else p['runner']): raise ValueError('Recovery executable damaged')
     return launch(root,runner,'--update-helper',token)
 
 def stop_child(proc):
@@ -336,18 +353,45 @@ def helper(root,token):
     from PySide6.QtCore import QLockFile
     from .foundation import validate_root,setup_logging
     root=validate_root(root); tx=txpath(root,token)
-    if Path(sys.executable).resolve()!=checked_path(tx,'runner.exe').resolve():
+    if Path(sys.executable).resolve() not in (checked_path(tx,'runner.exe').resolve(),checked_path(tx,'manual-runner.exe').resolve()):
         return 2
     guard=QLockFile(str(rootpath(root,'.update.lock')))
     if not guard.tryLock(0): return 3
     instance=QLockFile(str(root/'.instance.lock')); locked=False; proc=None; mutated=False; plan=None; log=None
     try:
         plan=read_plan(root,token)
+        manual=manual_marker(root,plan)
+        expected_runner=checked_path(tx,'manual-runner.exe' if manual else 'runner.exe')
+        if Path(sys.executable).resolve()!=expected_runner.resolve(): raise ValueError('Unexpected recovery helper')
         if not file_matches(checked_path(tx,'runner.exe'),plan['runner']):
             raise ValueError('Runner verification failed')
         if not instance.tryLock(45000): raise ValueError('Application did not release lock')
         locked=True; log=setup_logging(root); store=Store(root,log)
         state=phase(tx)
+        if manual:
+            if state!='applying': raise ValueError('Unexpected manual recovery state')
+            mutated=True
+            restore(root,plan,store)
+            phase(tx,'rolled-back')
+            # Older EXEs understand failed as a hold on the identical bundle. Keep that
+            # legacy wire value only when restoring a pre-0.1.4 version; outcome records success.
+            # Mark its obsolete failure notice seen so deliberate recovery is not announced as failure.
+            legacy=version(plan['old_app'])<(0,1,4)
+            status='failed' if legacy else 'restored'
+            outcome={'token':token,'bundle':bundle_key(plan),'status':status,'outcome':'restored',
+                'message':'Previous working version restored at user request.','version':plan['old_app'],'time':time.time()}
+            save_json(rootpath(root,'result.json'),outcome)
+            if legacy: save_json(rootpath(root,'notice.json'),{'notice':str(token)+':'+status+':'+str(outcome['time'])})
+            rootpath(root,'pending.json').unlink(missing_ok=True)
+            checked_path(tx,'manual.json').unlink(missing_ok=True)
+            log.info('UPDATE_MANUAL_RESTORED %s',plan['old_app'])
+            logging.shutdown(); instance.unlock(); locked=False
+            if manual['normal']:
+                launch(root,checked_path(root,EXE))
+            else:
+                restored=launch(root,checked_path(root,EXE),'--smoke-test')
+                if restored.wait(timeout=120)!=0: raise RuntimeError('Restored application smoke failed')
+            return 0
         if state in ('applying','health'):
             mutated=True
             raise ValueError('Interrupted installation — restoring previous software')
@@ -374,7 +418,7 @@ def helper(root,token):
         raise ValueError('Updated application did not confirm healthy startup')
     except Exception as exc:
         try:
-            if log: log.exception('UPDATE_FAILED')
+            if log: log.exception('UPDATE_MANUAL_RECOVERY_FAILED' if locals().get('manual') else 'UPDATE_FAILED')
             if plan is None: raise
             # A live application's lock is never bypassed.
             if mutated:
@@ -477,16 +521,22 @@ def previous_plan(root,store):
         store.verify(load(store.trust_path(e)))
     return plan
 
-def prepare_previous(root,store):
-    """Reuse the actual verified rollback runner. Older versions understand this journal."""
+def prepare_previous(root,store,normal=True):
+    """Use the current verified EXE as the temporary manual recovery helper."""
     plan=previous_plan(root,store)
     tx=txpath(root,plan['token'])
-    phase(tx,'applying')
+    runner=checked_path(tx,'manual-runner.exe')
+    copy_atomic(checked_path(root,EXE),runner)
+    if not file_matches(runner,plan['app'] or plan['runner']): raise ValueError('Manual recovery helper integrity failure')
     try:
+        save_json(checked_path(tx,'manual.json'),{'schema':1,'digest':digest(plan),'normal':bool(normal)})
+        phase(tx,'applying')
         save_json(rootpath(root,'pending.json'),{'token':plan['token'],'digest':digest(plan)})
         read_plan(root,plan['token'])
     except Exception:
         rootpath(root,'pending.json').unlink(missing_ok=True)
         phase(tx,'committed')
+        checked_path(tx,'manual.json').unlink(missing_ok=True)
+        runner.unlink(missing_ok=True)
         raise
     return plan

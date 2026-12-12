@@ -24,7 +24,7 @@ class LocalTransport(Transport):
         if url!=MANIFEST: self.downloads+=1
         return (self.dist/('components.json' if url==MANIFEST else url.rsplit('/',1)[1])).open('rb')
 
-def make_asset(path,tag='v0.1.4'):
+def make_asset(path,tag='v0.1.5'):
     raw=path.read_bytes()
     return {'size':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'url':RELEASE+tag+'/'+path.name}
 
@@ -45,7 +45,7 @@ class UpdaterTests(unittest.TestCase):
         self.sentinel=self.root/'accounts'/'sentinel'; self.sentinel.write_text('keep')
         self.newdist=self.base/'new'; self.newdist.mkdir()
         (self.newdist/EXE).write_bytes(b'MZ new test')
-        self.app=make_asset(self.newdist/EXE)|{'version':'0.1.4','description':'Test app'}
+        self.app=make_asset(self.newdist/EXE)|{'version':'0.1.5','description':'Test app'}
         self.new=self.module('0.1.1')
         self.newtransport=LocalTransport(self.newdist)
     def close_log(self):
@@ -64,14 +64,14 @@ class UpdaterTests(unittest.TestCase):
             {'dummy':self.new if module else self.old},self.installed)
     def test_version_selection(self):
         p=self.plan()
-        self.assertEqual(p['new_app'],'0.1.4')
+        self.assertEqual(p['new_app'],'0.1.5')
         self.assertEqual(p['changes']['dummy']['version'],'0.1.1')
         self.assertFalse(self.plan(False,False)['changes'])
         self.assertIsNone(choose_updates(self.app|{'version':'0.1.0'},{'dummy':self.old},self.installed)['app'])
         self.assertNotEqual(bundle_key(p),bundle_key(self.plan(False,True)))
     def test_dependencies(self):
         dep=self.module('0.1.0',mid='helper')
-        new=self.module('0.1.2',min_app='0.1.4',deps=[{'id':'helper','min_version':'0.1.0'}])
+        new=self.module('0.1.2',min_app='0.1.5',deps=[{'id':'helper','min_version':'0.1.0'}])
         p=choose_updates(self.app,{'dummy':new,'helper':dep},self.installed)
         self.assertEqual(set(p['changes']),{'dummy','helper'})
         with self.assertRaises(ValueError):

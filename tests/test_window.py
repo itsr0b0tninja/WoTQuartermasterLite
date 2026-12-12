@@ -28,3 +28,37 @@ class WindowTests(unittest.TestCase):
                 w2=Window(Settings(root),logger); w2.show_restored(); self.app.processEvents(); self.assertTrue(w2.isVisible()); self.assertFalse(w2.isMaximized()); w2.close()
             finally:
                 for h in tuple(logger.handlers): logger.removeHandler(h); h.close()
+
+    def test_settings_categories_and_responsive_panels(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=prepare(Path(d)); logger=setup_logging(root)
+            try:
+                w=Window(Settings(root),logger); w.showNormal(); self.app.processEvents()
+                from ui.preferences import CATEGORIES_UI
+                w.navigate('App Settings')
+                for key,title in CATEGORIES_UI:
+                    w.settings_nav[key].click()
+                    self.app.processEvents()
+                    self.assertEqual(w.settings_category,key)
+                    self.assertIs(w.settings_stack.currentWidget(),w.settings_pages[key][0])
+                    self.assertTrue(w.settings_nav[key].isChecked())
+                    panels=w.settings_pages[key][1]
+                    panels.arrange(1100); self.assertEqual(panels.columns,2)
+                    panels.arrange(650); self.assertEqual(panels.columns,1)
+                    panels.arrange(w.settings_pages[key][0].viewport().width())
+                w.select_settings('diagnostics')
+                self.assertTrue(w.diagnostic_details.isVisible())
+                self.assertTrue(w.copy_diag.isVisible())
+                self.assertTrue(w.refresh_diag.isVisible())
+                self.assertFalse(w.log_view.isVisible())
+                w.select_settings('appearance')
+                control=w.controls['advisor_side']; control.setCurrentIndex(control.findData('right'))
+                self.assertEqual(Settings(root).values['advisor_side'],'right')
+                self.assertIs(w.advisor_row.itemAt(0).widget(),w.stats_panel)
+                w.reset_appearance.click()
+                self.assertEqual(Settings(root).values['advisor_side'],'left')
+                w.resize(1920,1080); self.app.processEvents()
+                w.resize(1000,600); self.app.processEvents()
+                w.close()
+            finally:
+                for h in tuple(logger.handlers): logger.removeHandler(h); h.close()
