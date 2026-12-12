@@ -1,0 +1,24 @@
+{
+  "app": {
+    "sha256": "940a1a112429ab12dfadd7c10a20b0a4b82729cfda6b203035258905c26d3841",
+    "size": 49596044,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.1/WoTQuartermasterLite.exe",
+    "version": "0.1.1"
+  },
+  "modules": [
+    {
+      "dependencies": [],
+      "description": "Temporary official test module for installation, loading and update testing.",
+      "id": "dummy",
+      "min_app_version": "0.1.1",
+      "module_api": 1,
+      "name": "Dummy Test Module",
+      "required": true,
+      "sha256": "c88096adf0ec2d39ebd9783c54c213edf8a24df323f8f66c60812bcbd935d031",
+      "size": 1314,
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.1/dummy-0.1.0.qmodule",
+      "version": "0.1.0"
+    }
+  ],
+  "schema": 1
+}
