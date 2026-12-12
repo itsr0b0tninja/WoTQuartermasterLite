@@ -62,7 +62,8 @@ class ModulesTests(unittest.TestCase):
         with self.assertRaises(ValueError): order({'other':b,'dummy':a})
     def test_compatibility(self):
         self.assertTrue(compatible(self.entry))
-        for change in ({'module_api':2},{'min_app_version':'0.1.2'}):
+        future='.'.join(map(str,(*version(VERSION)[:2],version(VERSION)[2]+1)))
+        for change in ({'module_api':API+1},{'min_app_version':future}):
             self.assertFalse(compatible(self.entry|change))
             with self.assertRaises(ValueError): self.store.install(self.entry|change,self.t,self.cancel,lambda *a:None)
     def test_install_verify_rebuild_repair(self):
