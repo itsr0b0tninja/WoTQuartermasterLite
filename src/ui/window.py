@@ -1,0 +1,137 @@
+"""Quartermaster Lite foundation shell. No game or account services."""
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
+    QHBoxLayout, QLabel, QPushButton, QStackedWidget, QFrame, QButtonGroup,
+    QScrollArea, QSizePolicy)
+from core.foundation import VERSION, COPYRIGHT, bundled_assets
+
+PAGES = {'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
+         'Progression': ('Progression', '0.7.x'), 'Garage': ('Garage', '0.3.0'),
+         'Tech Tree': ('Tech Tree', '0.3.3'), 'Crew': ('Crew and barracks', '0.3.2'),
+         'Items': ('Items', '0.3.1'), 'History': ('Match history and session statistics', '0.4.x'),
+         'Maps': ('Map assistance', '0.8.x'), 'Program Settings': ('Program Settings', '0.1.3'),
+         'App Settings': ('App Settings', '0.1.3')}
+STYLE = '''
+QWidget { background: #14191E; color: #E3E9ED; font-family: "Segoe UI"; font-size: 14px; }
+QFrame#header,QFrame#navigation { background: #20272D; }
+QFrame#panel { background: #1C2329; border: 1px solid #344149; border-radius: 8px; }
+QFrame#action { background: #20362e; border: 1px solid #287A58; border-radius: 7px; }
+QLabel { background: transparent; } QLabel#brand { font-size: 22px; font-weight: 700; }
+QLabel#heading { font-size: 22px; font-weight: 600; }
+QLabel#subheading { font-size: 17px; font-weight: 600; }
+QLabel#muted { color: #A7B5BD; } QLabel#warning { color: #D6A647; }
+QLabel#error { color: #C65B5B; } QLabel#accent { color: #84d5ad; font-weight: 600; }
+QPushButton { background: #303a42; border: 1px solid #46525b; border-radius: 4px; padding: 9px 12px; }
+QPushButton:hover { background: #3c494f; } QPushButton:checked { background: #287A58; color: #ffffff; }
+QPushButton:focus { border: 2px solid #84d5ad; } QScrollArea { border: none; }
+QStatusBar { background: #20272D; color: #A7B5BD; }
+'''
+
+def label(text, style=None):
+    w = QLabel(text)
+    w.setTextFormat(Qt.TextFormat.PlainText)
+    w.setWordWrap(True)
+    if style:
+        w.setObjectName(style)
+    return w
+
+
+def panel(title, style='panel'):
+    w = QFrame(); w.setObjectName(style)
+    l = QVBoxLayout(w); l.setContentsMargins(20, 18, 20, 18); l.setSpacing(14)
+    if title:
+        l.addWidget(label(title, 'subheading'))
+    return w, l
+
+
+class Window(QMainWindow):
+    def __init__(self, settings, logger):
+        super().__init__()
+        self.settings, self.logger = settings, logger
+        self.setWindowTitle('Quartermaster Lite — v' + VERSION)
+        self.setMinimumSize(1000, 600)
+        self.resize(1440, 860)
+        self.setStyleSheet(STYLE)
+        assets = bundled_assets()
+        self.header_pixmap = QPixmap(str(assets / 'quartermaster_lite_header.png'))
+        self.logo_pixmap = QPixmap(str(assets / 'quartermaster_lite_logo.png'))
+        self.brand_icon = QIcon(str(assets / 'quartermaster_lite.ico'))
+        if self.header_pixmap.isNull() or self.logo_pixmap.isNull() or self.brand_icon.isNull():
+            raise ValueError('Bundled branding missing or unreadable.')
+        self.setWindowIcon(self.brand_icon)
+        QApplication.instance().setWindowIcon(self.brand_icon)
+        root = QWidget(); self.setCentralWidget(root)
+        l = QVBoxLayout(root); l.setContentsMargins(0,0,0,0); l.setSpacing(0)
+        header = QFrame(); header.setObjectName('header')
+        h = QHBoxLayout(header); h.setContentsMargins(16,10,16,10)
+        logo = QLabel(); logo.setPixmap(self.header_pixmap.scaled(60,60,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)); h.addWidget(logo)
+        brand = QVBoxLayout(); brand.setSpacing(0)
+        brand.addWidget(label('QUARTERMASTER', 'brand')); brand.addWidget(label('LITE', 'accent')); h.addLayout(brand)
+        h.addStretch(); h.addWidget(label('Connector: unavailable', 'muted'))
+        self.buttons = {}; self.group = QButtonGroup(self); self.group.setExclusive(True)
+        for n in ('Program Settings','App Settings'):
+            h.addWidget(self.nav_button(n))
+        h.addWidget(label('Account\nNot connected', 'muted')); l.addWidget(header)
+        nav = QFrame(); nav.setObjectName('navigation'); row=QHBoxLayout(nav); row.setContentsMargins(12,6,12,6)
+        for n in list(PAGES)[:-2]: row.addWidget(self.nav_button(n))
+        row.addStretch(); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(nav)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); scroll.setFixedHeight(65); l.addWidget(scroll)
+        self.stack=QStackedWidget(); self.pages={}; l.addWidget(self.stack,1)
+        for n,(title,version) in PAGES.items():
+            page=self.advisor() if n=='Advisor' else self.placeholder(title,version)
+            area=QScrollArea(); area.setWidgetResizable(True); area.setWidget(page)
+            self.pages[n]=area; self.stack.addWidget(area)
+        self.navigate('Advisor')
+        self.statusBar().showMessage(settings.warning or 'Application ready • Development foundation')
+        self.statusBar().addPermanentWidget(label('v'+VERSION+'  |  © '+COPYRIGHT,'muted'))
+
+    def nav_button(self, n):
+        b=QPushButton(n); b.setCheckable(True); self.group.addButton(b); self.buttons[n]=b
+        b.clicked.connect(lambda checked=False, name=n:self.navigate(name)); return b
+
+    def navigate(self,n):
+        self.stack.setCurrentWidget(self.pages[n]); self.buttons[n].setChecked(True)
+
+    def advisor(self):
+        page=QWidget(); row=QHBoxLayout(page); row.setContentsMargins(16,16,16,16); row.setSpacing(14)
+        left,l=panel('Activity Advisor'); l.addWidget(label('CURRENT OBJECTIVE','muted')); l.addWidget(label('No active objective','heading'))
+        action,a=panel('NEXT ACTION','action'); a.addWidget(label('Welcome to Quartermaster Lite','heading')); a.addWidget(label('Application foundation build. Activity guidance will arrive in 0.6.x.','muted')); l.addWidget(action)
+        l.addWidget(label('Upcoming steps','subheading')); l.addWidget(label('No activity selected.','muted')); l.addStretch(); row.addWidget(left,65)
+        right=QVBoxLayout(); right.setSpacing(14); session,s=panel('Current session')
+        for n in ('Battles','Win rate','Survival','Net credits'):
+            line=QHBoxLayout(); line.addWidget(label(n,'muted')); line.addStretch(); line.addWidget(label('—')); s.addLayout(line)
+        s.addStretch(); match,m=panel('Last match'); m.addWidget(label('No match recorded','muted')); m.addStretch(); right.addWidget(session,1); right.addWidget(match,1); row.addLayout(right,35)
+        return page
+
+    def placeholder(self,title,version):
+        page=QWidget(); l=QVBoxLayout(page); l.setContentsMargins(16,16,16,16); w,b=panel(title); b.addWidget(label('Not available in this build','heading')); b.addWidget(label('Planned milestone: '+version,'muted')); b.addStretch(); l.addWidget(w); return page
+
+    def show_restored(self):
+        v=self.settings.values; app=QApplication.instance(); primary=app.primaryScreen(); screens=app.screens()
+        screen=next((s for s in screens if s.name()==v['monitor'] and str(s.geometry().x())==v['monitor_x'] and str(s.geometry().y())==v['monitor_y']),None)
+        screen=screen or next((s for s in screens if s.name()==v['monitor']),None) or primary
+        restored=False
+        if v['geometry']:
+            try: restored=self.restoreGeometry(QByteArray.fromBase64(v['geometry'].encode('ascii')))
+            except UnicodeError: pass
+        self.setWindowState(Qt.WindowState.WindowNoState)
+        if screen:
+            area=screen.availableGeometry(); rect=self.geometry()
+            # Use saved screen when available; clamp normal window to usable bounds.
+            width=min(max(self.minimumWidth(),rect.width()),area.width()); height=min(max(self.minimumHeight(),rect.height()),area.height())
+            self.setMinimumSize(min(1000,area.width()),min(600,area.height()))
+            self.resize(width,height)
+            if restored:
+                self.move(max(area.left(),min(rect.x(),area.right()-width+1)),max(area.top(),min(rect.y(),area.bottom()-height+1)))
+            else: self.move(area.center()-self.rect().center())
+        if v['maximized']=='yes': self.showMaximized()
+        else: self.showNormal()
+
+    def closeEvent(self,event):
+        screen=self.screen()
+        try:
+            self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if self.isMaximized() else 'no',monitor=screen.name() if screen else '',monitor_x=str(screen.geometry().x()) if screen else '',monitor_y=str(screen.geometry().y()) if screen else '')
+        except OSError:
+            self.logger.exception('Window state save failed')
+        super().closeEvent(event)
