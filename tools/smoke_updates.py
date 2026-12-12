@@ -3,6 +3,8 @@ from functools import partial
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from pathlib import Path
 import hashlib
+import ctypes
+from ctypes import wintypes
 import json
 import shutil
 import subprocess
@@ -63,12 +65,31 @@ class Server:
 def run(exe,*args):
     subprocess.run([str(exe),*args],check=True,timeout=180)
 
+def active_files(root):
+    """Check actual Windows sharing locks, not just advisory lock-file names."""
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    open_file=kernel.CreateFileW
+    open_file.argtypes=(wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,wintypes.LPVOID,wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE)
+    open_file.restype=wintypes.HANDLE
+    close=kernel.CloseHandle; close.argtypes=(wintypes.HANDLE,); close.restype=wintypes.BOOL
+    invalid=ctypes.c_void_p(-1).value
+    files=[root/EXE,root/'logs'/'quartermaster.log',*(root/'updates').glob('tx-*/runner.exe')]
+    for p in files:
+        if not p.exists(): continue
+        h=open_file(str(p),0x80000000|0x40000000,0,None,3,0x80,None)
+        if h==invalid:
+            error=ctypes.get_last_error()
+            if error in (5,32,33): return True
+            raise OSError(error,'Unable to verify file release: '+str(p))
+        close(h)
+    return False
+
 def wait_result(root):
     deadline=time.monotonic()+220; p=root/'updates'/'result.json'
     while time.monotonic()<deadline:
         if p.exists() and not (root/'updates'/'pending.json').exists() and not (root/'updates'/'.update.lock').exists() and not (root/'.instance.lock').exists():
-            time.sleep(2)
-            return json.loads(p.read_text(encoding='utf-8'))
+            if not active_files(root):
+                return json.loads(p.read_text(encoding='utf-8'))
         time.sleep(.25)
     log=root/'logs'/'quartermaster.log'
     raise AssertionError('Update timed out: '+(log.read_text(encoding='utf-8',errors='replace')[-9000:] if log.exists() else 'No log'))

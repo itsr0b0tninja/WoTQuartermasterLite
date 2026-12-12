@@ -168,7 +168,7 @@ def main(argv=None):
         return 2
     finally:
         if updates and updates.busy: updates.close()
-        if lock is not None and lock.isLocked(): lock.unlock()
         logging.shutdown()
+        if lock is not None and lock.isLocked(): lock.unlock()
 
 if __name__=='__main__': sys.exit(main())

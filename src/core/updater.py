@@ -3,6 +3,7 @@ A verified staged bundle is approved for next startup. No permanent helper.
 """
 from __future__ import annotations
 import hashlib
+import logging
 import json
 import os
 from pathlib import Path
@@ -388,9 +389,12 @@ def helper(root,token):
             phase(tx,'rolled-back' if mutated else 'abandoned')
             result(root,plan,'failed',exc)
             rootpath(root,'pending.json').unlink(missing_ok=True)
+            logging.shutdown()
             if locked: instance.unlock(); locked=False
             if plan['smoke']:
-                launch(root,checked_path(root,EXE),'--smoke-test')
+                restored=launch(root,checked_path(root,EXE),'--smoke-test')
+                if restored.wait(timeout=120)!=0:
+                    raise RuntimeError('Restored application smoke test failed')
             else:
                 launch(root,checked_path(root,EXE))
             return 1
@@ -401,6 +405,7 @@ def helper(root,token):
                 except Exception: pass
             return 4
     finally:
+        logging.shutdown()
         if locked: instance.unlock()
         guard.unlock()
 
