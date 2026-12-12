@@ -3,7 +3,7 @@ from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QPushButton, QStackedWidget, QFrame, QButtonGroup,
-    QScrollArea, QSizePolicy)
+    QScrollArea, QSizePolicy, QProgressBar)
 from core.foundation import VERSION, COPYRIGHT, bundled_assets
 
 PAGES = {'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
@@ -75,6 +75,7 @@ class Window(QMainWindow):
         h.addWidget(label('Account\nNot connected', 'muted')); l.addWidget(header)
         nav = QFrame(); nav.setObjectName('navigation'); row=QHBoxLayout(nav); row.setContentsMargins(12,6,12,6)
         for n in list(PAGES)[:-2]: row.addWidget(self.nav_button(n))
+        self.nav_layout=row; self.module_factories={}
         row.addStretch(); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(nav)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); scroll.setFixedHeight(65); l.addWidget(scroll)
         self.stack=QStackedWidget(); self.pages={}; l.addWidget(self.stack,1)
@@ -84,13 +85,50 @@ class Window(QMainWindow):
             self.pages[n]=area; self.stack.addWidget(area)
         self.navigate('Advisor')
         self.statusBar().showMessage(settings.warning or 'Application ready • Development foundation')
+        self.module_progress=QProgressBar(); self.module_progress.setMaximumWidth(150); self.module_progress.hide(); self.statusBar().addPermanentWidget(self.module_progress)
         self.statusBar().addPermanentWidget(label('v'+VERSION+'  |  © '+COPYRIGHT,'muted'))
 
     def nav_button(self, n):
         b=QPushButton(n); b.setCheckable(True); self.group.addButton(b); self.buttons[n]=b
         b.clicked.connect(lambda checked=False, name=n:self.navigate(name)); return b
 
+    def add_module_page(self,title,factory):
+        if title in self.buttons:
+            raise ValueError('Page already registered')
+        area=QScrollArea(); area.setWidgetResizable(True)
+        self.pages[title]=area; self.stack.addWidget(area)
+        self.module_factories[title]=factory
+        self.nav_layout.insertWidget(self.nav_layout.count()-1,self.nav_button(title))
+
+    def remove_module_page(self,title):
+        self.module_factories.pop(title,None)
+        if title in self.pages:
+            area=self.pages.pop(title); self.stack.removeWidget(area); area.deleteLater()
+        if title in self.buttons:
+            button=self.buttons.pop(title); self.group.removeButton(button)
+            self.nav_layout.removeWidget(button); button.deleteLater()
+        self.navigate('Advisor')
+
+    def module_status(self,message,n=0,total=0):
+        self.statusBar().showMessage(message)
+        if total:
+            self.module_progress.setRange(0,total)
+            self.module_progress.setValue(n); self.module_progress.show()
+        else:
+            self.module_progress.hide()
+
     def navigate(self,n):
+        if n in self.module_factories:
+            factory=self.module_factories.pop(n)
+            try:
+                page=factory()
+                if not isinstance(page,QWidget):
+                    raise TypeError('Module page must be a QWidget')
+            except Exception:
+                self.logger.exception('MODULE_PAGE_FAILED %s',n)
+                page=self.placeholder(n,'Module error — see local log')
+                self.module_status('Module page unavailable')
+            self.pages[n].setWidget(page)
         self.stack.setCurrentWidget(self.pages[n]); self.buttons[n].setChecked(True)
 
     def advisor(self):

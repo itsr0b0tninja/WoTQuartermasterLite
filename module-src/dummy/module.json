@@ -1,0 +1,9 @@
+{
+  "id": "dummy",
+  "name": "Dummy Test Module",
+  "version": "0.1.0",
+  "min_app_version": "0.1.1",
+  "module_api": 1,
+  "dependencies": [],
+  "entry_point": "main.py:register"
+}

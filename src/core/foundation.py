@@ -9,7 +9,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = '0.1.0'
+VERSION = '0.1.1'
 PRODUCT = 'WoTQuartermasterLite'
 COPYRIGHT = 'ItsR0b0tNinja / CJ Shanks'
 FOLDERS = ('modules', 'components', 'database', 'accounts', 'assets', 'cache', 'updates', 'backups', 'logs')

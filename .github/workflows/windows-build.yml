@@ -1,13 +1,13 @@
-name: Lite v0.1.0 Windows build and release
+name: Lite v0.1.1 Windows build and release
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'assets/**', 'tests/**', 'requirements.txt', 'version_info.txt', '.github/workflows/windows-build.yml']
+    paths: ['src/**', 'assets/**', 'tests/**', 'module-src/**', 'tools/**', 'requirements.txt', 'version_info.txt', '.github/workflows/windows-build.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: lite-010
+  group: lite-011
   cancel-in-progress: false
 jobs:
   windows:
@@ -36,7 +36,7 @@ jobs:
           Copy-Item dist/WoTQuartermasterLite.exe $root
           $exe = Join-Path $root 'WoTQuartermasterLite.exe'
           $v = (Get-Item $exe).VersionInfo
-          if ($v.ProductVersion -ne '0.1.0' -or $v.FileVersion -ne '0.1.0.0' -or $v.ProductName -ne 'WoTQuartermasterLite') { throw 'Version metadata mismatch' }
+          if ($v.ProductVersion -ne '0.1.1' -or $v.FileVersion -ne '0.1.1.0' -or $v.ProductName -ne 'WoTQuartermasterLite') { throw 'Version metadata mismatch' }
           function Run-Smoke([int]$expected=0) {
             $p=Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
             if (!$p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Smoke timeout' }
@@ -63,12 +63,18 @@ jobs:
           } finally { if (!$p.HasExited) { Stop-Process -Id $p.Id -Force } }
           $hash = (Get-FileHash -Algorithm SHA256 dist/WoTQuartermasterLite.exe).Hash.ToLower()
           "$hash  WoTQuartermasterLite.exe" | Set-Content -Encoding ascii dist/WoTQuartermasterLite.exe.sha256
+      - name: Build official module and manifest
+        run: python tools/build_module.py
+      - name: Test external module in compiled EXE
+        run: python tools/smoke_modules.py
       - uses: actions/upload-artifact@v4
         with:
-          name: lite-windows-v0.1.0
+          name: lite-windows-v0.1.1
           path: |
             dist/WoTQuartermasterLite.exe
             dist/WoTQuartermasterLite.exe.sha256
+            dist/dummy-0.1.0.qmodule
+            dist/components.json
           if-no-files-found: error
   publish:
     needs: windows
@@ -83,7 +89,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: lite-windows-v0.1.0
+          name: lite-windows-v0.1.1
           path: dist
       - name: Publish approved development pre-release and verify download
         shell: bash
@@ -91,12 +97,29 @@ jobs:
           set -euo pipefail
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -Fx "VERSION = '0.1.0'" src/core/foundation.py
+          grep -Fx "VERSION = '0.1.1'" src/core/foundation.py
           (cd dist && tr -d '\r' < WoTQuartermasterLite.exe.sha256 | sha256sum -c -)
-          if gh release view v0.1.0 >/dev/null 2>&1; then echo 'Release exists; refusing to overwrite'; exit 1; fi
-          gh release create v0.1.0 dist/WoTQuartermasterLite.exe dist/WoTQuartermasterLite.exe.sha256 --target "$GITHUB_SHA" --title 'WoTQuartermasterLite v0.1.0' --prerelease --notes 'First portable application foundation: directory setup, basic logging, installation isolation, window restoration, supplied branding and navigable placeholders. No module downloads, updater, game database, Connector or gameplay functionality yet. Windows 10/11 x64, unsigned. Live user acceptance pending.'
+          if gh release view v0.1.1 >/dev/null 2>&1; then echo 'Release exists; refusing to overwrite'; exit 1; fi
+          gh release create v0.1.1 dist/WoTQuartermasterLite.exe dist/WoTQuartermasterLite.exe.sha256 dist/dummy-0.1.0.qmodule dist/components.json --target "$GITHUB_SHA" --title 'WoTQuartermasterLite v0.1.1' --prerelease --notes 'Official ZIP-based module loader, automatic missing-module download and installation, verified local loading, recovery and external Dummy Test Module. No installed-component updater, game database, Connector or gameplay functionality yet. Windows 10/11 x64, unsigned. Live user acceptance pending.'
           mkdir verified
-          gh release download v0.1.0 --dir verified --pattern 'WoTQuartermasterLite.exe*'
+          gh release download v0.1.1 --dir verified --pattern 'WoTQuartermasterLite.exe*' --pattern 'dummy-0.1.0.qmodule' --pattern 'components.json'
           cmp dist/WoTQuartermasterLite.exe verified/WoTQuartermasterLite.exe
           cmp dist/WoTQuartermasterLite.exe.sha256 verified/WoTQuartermasterLite.exe.sha256
           (cd verified && tr -d '\r' < WoTQuartermasterLite.exe.sha256 | sha256sum -c -)
+          cmp dist/dummy-0.1.0.qmodule verified/dummy-0.1.0.qmodule
+          cmp dist/components.json verified/components.json
+          python - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('verified'); data=json.loads((p/'components.json').read_text())
+          for item in [data['app'],*data['modules']]:
+              asset=p/item['url'].rsplit('/',1)[1]; raw=asset.read_bytes()
+              assert len(raw)==item['size'] and hashlib.sha256(raw).hexdigest()==item['sha256']
+          PY
+          cp verified/components.json components.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add components.json
+          git commit -m 'Publish verified v0.1.1 component manifest [skip ci]'
+          git push origin HEAD:main
+          gh api repos/itsr0b0tninja/WoTQuartermasterLite/contents/components.json --jq .content | base64 -d > verified/manifest-readback.json
+          cmp components.json verified/manifest-readback.json
