@@ -3,8 +3,9 @@ from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QPushButton, QStackedWidget, QFrame, QButtonGroup,
-    QScrollArea, QSizePolicy, QProgressBar)
-from core.foundation import VERSION, COPYRIGHT, bundled_assets
+    QScrollArea, QSizePolicy, QProgressBar, QComboBox, QCheckBox, QMessageBox)
+from core.foundation import VERSION, COPYRIGHT, bundled_assets, CATEGORIES
+from ui.preferences import make_settings
 
 PAGES = {'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
          'Progression': ('Progression', '0.7.x'), 'Garage': ('Garage', '0.3.0'),
@@ -81,7 +82,7 @@ class Window(QMainWindow):
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); scroll.setFixedHeight(65); l.addWidget(scroll)
         self.stack=QStackedWidget(); self.pages={}; l.addWidget(self.stack,1)
         for n,(title,version) in PAGES.items():
-            page=self.advisor() if n=='Advisor' else self.software_settings() if n=='Program Settings' else self.placeholder(title,version)
+            page=self.advisor() if n=='Advisor' else make_settings(self,label,panel) if n=='App Settings' else self.placeholder(title,'Gameplay settings will be added with their features' if n=='Program Settings' else version)
             area=QScrollArea(); area.setWidgetResizable(True); area.setWidget(page)
             self.pages[n]=area; self.stack.addWidget(area)
         self.navigate('Advisor')
@@ -148,17 +149,29 @@ class Window(QMainWindow):
                 self.module_status('Module page unavailable')
             self.pages[n].setWidget(page)
         self.stack.setCurrentWidget(self.pages[n]); self.buttons[n].setChecked(True)
+        if n=='App Settings' and getattr(self,'maintenance',None): self.maintenance.opened()
 
     def advisor(self):
         page=QWidget(); row=QHBoxLayout(page); row.setContentsMargins(16,16,16,16); row.setSpacing(14)
         left,l=panel('Activity Advisor'); l.addWidget(label('CURRENT OBJECTIVE','muted')); l.addWidget(label('No active objective','heading'))
         action,a=panel('NEXT ACTION','action'); a.addWidget(label('Welcome to Quartermaster Lite','heading')); a.addWidget(label('Application foundation build. Activity guidance will arrive in 0.6.x.','muted')); l.addWidget(action)
-        l.addWidget(label('Upcoming steps','subheading')); l.addWidget(label('No activity selected.','muted')); l.addStretch(); row.addWidget(left,65)
+        l.addWidget(label('Upcoming steps','subheading')); l.addWidget(label('No activity selected.','muted')); l.addStretch()
         right=QVBoxLayout(); right.setSpacing(14); session,s=panel('Current session')
         for n in ('Battles','Win rate','Survival','Net credits'):
             line=QHBoxLayout(); line.addWidget(label(n,'muted')); line.addStretch(); line.addWidget(label('—')); s.addLayout(line)
-        s.addStretch(); match,m=panel('Last match'); m.addWidget(label('No match recorded','muted')); m.addStretch(); right.addWidget(session,1); right.addWidget(match,1); row.addLayout(right,35)
+        s.addStretch(); match,m=panel('Last match'); m.addWidget(label('No match recorded','muted')); m.addStretch(); right.addWidget(session,1); right.addWidget(match,1)
+        stats=QWidget(); stats.setLayout(right)
+        self.advisor_row=row; self.advisor_panel=left; self.stats_panel=stats
+        self.apply_advisor_layout()
         return page
+
+    def apply_advisor_layout(self):
+        row=self.advisor_row
+        row.removeWidget(self.advisor_panel); row.removeWidget(self.stats_panel)
+        if self.settings.values['advisor_side']=='left':
+            row.addWidget(self.advisor_panel,65); row.addWidget(self.stats_panel,35)
+        else:
+            row.addWidget(self.stats_panel,35); row.addWidget(self.advisor_panel,65)
 
     def placeholder(self,title,version):
         page=QWidget(); l=QVBoxLayout(page); l.setContentsMargins(16,16,16,16); w,b=panel(title); b.addWidget(label('Not available in this build','heading')); b.addWidget(label('Planned milestone: '+version,'muted')); b.addStretch(); l.addWidget(w); return page
@@ -168,23 +181,26 @@ class Window(QMainWindow):
         screen=next((s for s in screens if s.name()==v['monitor'] and str(s.geometry().x())==v['monitor_x'] and str(s.geometry().y())==v['monitor_y']),None)
         screen=screen or next((s for s in screens if s.name()==v['monitor']),None) or primary
         restored=False
-        if v['geometry']:
+        if v['restore_position']=='no': screen=primary
+        if v['geometry'] and (v['restore_position']=='yes' or v['restore_size']=='yes'):
             try: restored=self.restoreGeometry(QByteArray.fromBase64(v['geometry'].encode('ascii')))
             except UnicodeError: pass
         self.setWindowState(Qt.WindowState.WindowNoState)
         if screen:
             area=screen.availableGeometry(); rect=self.geometry()
             # Use saved screen when available; clamp normal window to usable bounds.
-            width=min(max(self.minimumWidth(),rect.width()),area.width()); height=min(max(self.minimumHeight(),rect.height()),area.height())
+            width=min(max(self.minimumWidth(),rect.width() if v['restore_size']=='yes' else 1440),area.width()); height=min(max(self.minimumHeight(),rect.height() if v['restore_size']=='yes' else 860),area.height())
             self.setMinimumSize(min(1000,area.width()),min(600,area.height()))
             self.resize(width,height)
-            if restored:
+            if restored and v['restore_position']=='yes':
                 self.move(max(area.left(),min(rect.x(),area.right()-width+1)),max(area.top(),min(rect.y(),area.bottom()-height+1)))
             else: self.move(area.center()-self.rect().center())
-        if v['maximized']=='yes': self.showMaximized()
+        if v['restore_size']=='no' or v['maximized']=='yes': self.showMaximized()
         else: self.showNormal()
 
     def closeEvent(self,event):
+        if getattr(self,'maintenance',None) and self.maintenance.busy:
+            self.module_status('Maintenance is running; close after it completes.'); event.ignore(); return
         screen=self.screen()
         try:
             self.settings.save(selected_page=self.current_page,geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if self.isMaximized() else 'no',monitor=screen.name() if screen else '',monitor_x=str(screen.geometry().x()) if screen else '',monitor_y=str(screen.geometry().y()) if screen else '')

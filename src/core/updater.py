@@ -457,3 +457,36 @@ def confirm_health(root,token,runtime,window):
 
 def due(last_attempt,now=None):
     return (time.time() if now is None else now)-last_attempt>=INTERVAL
+
+
+def previous_plan(root,store):
+    """Only the last successful compatible transaction is eligible for manual recovery."""
+    if pending(root): raise ValueError('An approved update is already pending')
+    pointer=load(rootpath(root,'previous.json'))
+    token=pointer['token']; tx=txpath(root,token)
+    if phase(tx)!='committed': raise ValueError('No previous working update available')
+    plan=load(checked_path(tx,'plan.json'))
+    if plan.get('token')!=token or bundle_key(plan)[:32]!=token or plan['new_app']!=VERSION:
+        raise ValueError('Previous update does not match this version')
+    if store.installed()!=plan['new']: raise ValueError('Installed modules changed since update')
+    if not file_matches(checked_path(tx,'runner.exe'),plan['runner']): raise ValueError('Previous executable not verified')
+    if not file_matches(checked_path(root,EXE),plan['app'] or plan['runner']): raise ValueError('Current executable changed')
+    order(plan['old'])
+    for e in plan['old'].values():
+        if not compatible_with(e,plan['old_app']): raise ValueError('Previous component incompatible')
+        store.verify(load(store.trust_path(e)))
+    return plan
+
+def prepare_previous(root,store):
+    """Reuse the actual verified rollback runner. Older versions understand this journal."""
+    plan=previous_plan(root,store)
+    tx=txpath(root,plan['token'])
+    phase(tx,'applying')
+    try:
+        save_json(rootpath(root,'pending.json'),{'token':plan['token'],'digest':digest(plan)})
+        read_plan(root,plan['token'])
+    except Exception:
+        rootpath(root,'pending.json').unlink(missing_ok=True)
+        phase(tx,'committed')
+        raise
+    return plan

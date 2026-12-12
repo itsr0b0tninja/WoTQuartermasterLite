@@ -11,6 +11,8 @@ from core.modules import Store, Runtime, SmokeTransport
 from core.updater import EXE, helper, startup_gate, confirm_health, previous_result, pending, read_plan
 from ui.window import Window, PAGES
 from ui.updates import Updates
+from ui.preferences import Maintenance, smoke_settings
+from core.maintenance import apply_restore
 
 def test_module(window,runtime):
     assert runtime and 'dummy' in runtime.loaded
@@ -39,9 +41,11 @@ def main(argv=None):
     parser.add_argument('--fixture-manifest-sha')
     parser.add_argument('--expect-module',choices=('yes','no'))
     parser.add_argument('--update-smoke',choices=('stage','now'))
+    parser.add_argument('--maintenance-smoke',choices=('exercise','rollback'))
     parser.add_argument('--update-helper')
     parser.add_argument('--update-health')
     args=parser.parse_args(argv)
+    if args.maintenance_smoke and not (args.smoke_test and args.root and args.module_smoke_base and args.expect_module=='yes' and not args.update_smoke): return 2
     if args.update_helper:
         if not args.root or args.update_health or args.smoke_test or args.hold_test or args.module_smoke_base or args.update_smoke:
             return 2
@@ -63,14 +67,18 @@ def main(argv=None):
         prepare(root)
         if not startup_gate(root,args.update_health):
             return 0
+        if not args.update_health: apply_restore(root)
         log=setup_logging(root); log.info('STARTUP v%s',VERSION)
         settings=Settings(root)
         if settings.warning: log.warning(settings.warning)
         window=Window(settings,log); window.show_restored()
+        saved_page=settings.values['selected_page']
+        if settings.values['restore_page']=='yes' and saved_page in window.pages: window.navigate(saved_page)
         try:
             transport=SmokeTransport(args.module_smoke_base,args.fixture_manifest_sha) if args.module_smoke_base else None
             store=Store(root,log); runtime=Runtime(store,window)
             updates=Updates(window,store,runtime,transport,smoke=args.smoke_test or args.hold_test,health=bool(args.update_health))
+            window.maintenance=Maintenance(window,store,runtime,updates,smoke=args.smoke_test or args.hold_test or bool(args.update_health))
             if args.update_health:
                 updates.check(local_only=True)
             elif not (args.smoke_test or args.hold_test) or args.module_smoke_base:
@@ -89,7 +97,7 @@ def main(argv=None):
                         QTimer.singleShot(50,health); return
                     assert updates.done and not updates.busy
                     page=settings.values.get('selected_page','Advisor')
-                    if page in window.pages: window.navigate(page)
+                    if settings.values['restore_page']=='yes' and page in window.pages: window.navigate(page)
                     plan=read_plan(root,args.update_health)
                     if plan['smoke']:
                         if 'dummy' in runtime.loaded:
@@ -105,7 +113,7 @@ def main(argv=None):
                             if not pending(root) and r.get('token')==args.update_health and r.get('status')=='success':
                                 if plan['smoke']: window.close()
                                 else:
-                                    updates.health=False; updates.schedule.start(); updates.notify_result(); updates.check()
+                                    updates.health=False; updates.schedule.start(); updates.notify_result(); updates.check(); window.maintenance.start_schedule()
                                 return
                             if time.monotonic()>=commit_deadline:
                                 raise RuntimeError('Update helper did not confirm commit')
@@ -123,6 +131,16 @@ def main(argv=None):
                 nonlocal stage_started
                 if updates and updates.busy and time.monotonic()<deadline:
                     QTimer.singleShot(50,smoke); return
+                if args.maintenance_smoke:
+                    try:
+                        assert updates and updates.done and not updates.busy and runtime and 'dummy' in runtime.loaded
+                        from ui.preferences import compiled_maintenance_smoke
+                        compiled_maintenance_smoke(window,store,runtime,updates,args.maintenance_smoke)
+                        log.info('MAINTENANCE_SMOKE_READY %s',args.maintenance_smoke)
+                    except Exception:
+                        log.exception('MAINTENANCE_SMOKE_FAILED'); failure.append(True)
+                    finally: window.close()
+                    return
                 if args.update_smoke:
                     try:
                         assert updates and not updates.busy and updates.done
@@ -140,6 +158,7 @@ def main(argv=None):
                     return
                 try:
                     assert updates is None or (updates.done and not updates.busy)
+                    if updates and not args.expect_module and not args.hold_test: smoke_settings(window)
                     assert window.isVisible()
                     assert not window.header_pixmap.isNull() and not window.logo_pixmap.isNull() and not window.brand_icon.isNull()
                     for page in PAGES:
@@ -157,6 +176,7 @@ def main(argv=None):
             QTimer.singleShot(250,smoke)
             if args.hold_test: QTimer.singleShot(45000,window.close)
         code=app.exec()
+        if getattr(window,'maintenance',None): window.maintenance.close()
         if updates: updates.close()
         if runtime: runtime.close()
         log.info('SHUTDOWN')

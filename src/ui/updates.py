@@ -19,13 +19,13 @@ class Updates:
         self.manager=None; self.worker=None; self.cancel=None
         self.queue=queue.Queue(); self.busy=False; self.done=False
         self.available=None; self.staged=None; self.notified=set()
-        self.last_attempt=time.time(); self.manual=False; self.dialog=None
+        self.last_attempt=time.time(); self.manual=False; self.dialog=None; self.remote={}; self.entries={}; self.restore_page_pending=True
         self.last_checked=None; self.check_result=None; self.error=None
         self.result_seen=None
         self.poller=QTimer(window); self.poller.setInterval(50); self.poller.timeout.connect(self.poll)
         self.schedule=QTimer(window); self.schedule.setInterval(60000); self.schedule.timeout.connect(self.tick)
         window.update_check.clicked.connect(lambda:self.check(True))
-        window.update_indicator.clicked.connect(lambda:window.navigate('Program Settings'))
+        window.update_indicator.clicked.connect(lambda:window.navigate('App Settings'))
         window.update_action.clicked.connect(self.action)
         window.update_cancel.clicked.connect(self.cancel_stage)
         try:
@@ -49,14 +49,14 @@ class Updates:
         try: save_json(rootpath(self.root,'notice.json'),{'notice':notice_id})
         except Exception: self.store.log.exception('UPDATE_NOTICE_SAVE_FAILED')
         status=result.get('status')
-        if status=='success':
+        if status=='success' and self.window.settings.values['notify_success']=='yes':
             self.message('Update successful','Quartermaster Lite '+result.get('version',VERSION)+' and its updated components are ready.')
         elif status=='failed':
             self.message('Update not installed','The previous working installation was retained or restored. See the local log for details.')
         elif status=='recovery-blocked':
             self.message('Update recovery requires attention','Recovery files were retained. Please contact support with the local logs.')
     def tick(self):
-        if not self.busy and not self.staged and due(self.last_attempt):
+        if self.window.settings.values['auto_updates']=='yes' and not self.busy and not self.staged and time.time()-self.last_attempt>=int(self.window.settings.values['update_interval'])*3600:
             self.check(False)
         self.notify_result()
     def render(self,status=None):
@@ -69,11 +69,12 @@ class Updates:
             if self.last_checked is not None: stamp=datetime.fromtimestamp(self.last_checked).strftime('%d/%m/%Y %H:%M:%S')
         except (ValueError,TypeError,OSError,OverflowError): pass
         w.update_checked.setText('Last checked: '+stamp)
-        w.update_check.setEnabled(not self.busy and not self.health and not self.staged)
+        maintenance_busy=getattr(getattr(w,'maintenance',None),'busy',False)
+        w.update_check.setEnabled(not self.busy and not self.health and not self.staged and not maintenance_busy)
         w.update_cancel.setVisible(self.worker is not None and self.worker.is_alive())
         plan=self.staged or self.available
         w.update_action.setVisible(bool(plan) and not self.health)
-        w.update_action.setEnabled(not self.busy and not self.health)
+        w.update_action.setEnabled(not self.busy and not self.health and not maintenance_busy)
         w.update_action.setText('Restart and install' if self.staged else 'Download updates')
         w.update_details.setText(self.describe(plan) if plan else '')
         w.update_indicator.setText('Update ready' if self.staged else 'Updates available' if self.available else 'Updating…' if self.busy else 'Updates')
@@ -104,8 +105,9 @@ class Updates:
             if action is not None and clicked is action and callback: callback()
         box.finished.connect(finish); box.open()
     def check(self,manual=False,local_only=False):
-        if self.busy or self.staged: return False
+        if self.busy or self.staged or getattr(getattr(self.window,'maintenance',None),'busy',False): return False
         self.last_attempt=time.time(); self.manual=manual
+        self.store.log.debug('UPDATE_CHECK manual=%s local_only=%s',manual,local_only)
         self.check_result=None; self.done=False; self.busy=True; self.error=None
         self.manager=Manager(self.store,self.transport,local_only=local_only)
         self.manager.start(); self.poller.start()
@@ -116,7 +118,11 @@ class Updates:
             try:
                 while True:
                     event=self.manager.events.get_nowait()
-                    if event[0]=='ready': self.runtime.activate(event[1])
+                    if event[0]=='ready':
+                        self.runtime.activate(event[1])
+                        page=self.window.settings.values['selected_page']
+                        if self.restore_page_pending and self.window.settings.values['restore_page']=='yes' and self.window.current_page=='Advisor' and page in self.window.pages:
+                            self.window.navigate(page); self.restore_page_pending=False
                     elif event[0]=='status': self.window.module_status(*event[1:])
                     elif event[0]=='checked': self.check_result=event[1:]
                     elif event[0]=='finished':
@@ -139,7 +145,13 @@ class Updates:
                     self.worker=None; self.busy=False; self.done=True; self.error=event[1]
                     self.window.module_status(event[1]); self.render(event[1])
         except queue.Empty: pass
-        if not self.busy: self.poller.stop()
+        if not self.busy:
+            self.poller.stop()
+            if getattr(self.window,'maintenance',None):
+                m=self.window.maintenance; m.refresh_modules()
+                if not self.smoke and not self.health:
+                    if self.window.current_page=='App Settings': m.opened()
+                    QTimer.singleShot(0,m.tick)
     def checked(self):
         if self.health:
             self.render('Verifying updated installation')
@@ -148,10 +160,15 @@ class Updates:
             self.render('Update check unavailable — local functionality remains available')
             return
         app,remote,entries=self.check_result
+        self.remote=remote; self.entries=entries
+        if getattr(self.window,'maintenance',None): self.window.maintenance.refresh_modules()
         self.last_checked=time.time()
         try: save_json(rootpath(self.root,'check.json'),{'time':self.last_checked})
         except Exception: self.store.log.exception('UPDATE_CHECK_TIME_SAVE_FAILED')
         self.available=None
+        if not self.manual and not self.smoke and self.window.settings.values['auto_updates']=='no':
+            self.render('Automatic update checks disabled; required modules maintained')
+            return
         try:
             plan=choose_updates(app,remote,entries)
             if plan['app'] or plan['changes']:
@@ -163,7 +180,8 @@ class Updates:
                 self.render('Previous update failed; manual retry available' if failed else 'Software updates available')
                 if self.manual or (key not in self.notified and not failed):
                     self.notified.add(key)
-                    self.offer()
+                    if not self.smoke and not failed and self.window.settings.values['download_mode']=='auto': self.download()
+                    else: self.offer()
                 return
             self.render('All components are up to date')
             if self.manual: self.window.module_status('All components are up to date')
@@ -177,7 +195,7 @@ class Updates:
         if self.staged: self.restart()
         elif self.available: self.offer()
     def download(self):
-        if self.busy or not self.available: return False
+        if self.busy or not self.available or getattr(getattr(self.window,'maintenance',None),'busy',False): return False
         if not can_install(self.root):
             self.render('Updater requires the original portable Windows EXE filename')
             return False
@@ -198,7 +216,7 @@ class Updates:
         if self.cancel:
             self.cancel.set()
     def restart(self):
-        if self.busy or not self.staged: return False
+        if self.busy or not self.staged or getattr(getattr(self.window,'maintenance',None),'busy',False): return False
         try:
             start_helper(self.root,self.staged['token'])
             self.window.close()

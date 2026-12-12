@@ -25,7 +25,7 @@ class FoundationTests(unittest.TestCase):
         with self.assertRaises(ValueError): prepare(self.root)
         self.assertEqual((self.root/'settings.ini').read_text(),'other')
     def test_corrupt_settings(self):
-        prepare(self.root); p=self.root/'settings.ini'; p.write_bytes(b'\xffbad'); s=Settings(self.root)
+        prepare(self.root); p=self.root/'settings.ini'; (self.root/'settings.lastgood.ini').unlink(); p.write_bytes(b'\xffbad'); s=Settings(self.root)
         self.assertTrue(s.warning); self.assertFalse(s.save(maximized='no')); self.assertEqual(p.read_bytes(),b'\xffbad')
     def test_rotation(self):
         prepare(self.root); log=setup_logging(self.root,max_bytes=300,backups=2)
