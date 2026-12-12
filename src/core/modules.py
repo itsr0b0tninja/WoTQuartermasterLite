@@ -201,7 +201,9 @@ class Transport:
     def manifest(self):
         with self.open(MANIFEST) as response:
             raw=response.read(MAX_MANIFEST+1)
-        return parse_manifest(raw)
+        entries=parse_manifest(raw)
+        self.last_app=parse_json(raw)['app']
+        return entries
 
     def download(self,entry,path,cancel,progress):
         h=hashlib.sha256(); size=0
@@ -243,7 +245,9 @@ class SmokeTransport(Transport):
             raw=response.read(MAX_MANIFEST+1)
         if hashlib.sha256(raw).hexdigest()!=self.manifest_sha:
             raise ValueError('Untrusted smoke manifest')
-        return parse_manifest(raw)
+        entries=parse_manifest(raw)
+        self.last_app=parse_json(raw)['app']
+        return entries
 
 def safe_name(name):
     if not isinstance(name,str) or '\\' in name or name.startswith('/') or len(name)>240:
@@ -462,8 +466,8 @@ def loadable(entries,logger):
 
 class Manager:
     """Network/disk worker; no Qt calls outside the UI thread."""
-    def __init__(self,store,transport=None):
-        self.store=store; self.transport=transport or Transport()
+    def __init__(self,store,transport=None,local_only=False):
+        self.store=store; self.transport=transport or Transport(); self.local_only=local_only
         self.cancel=threading.Event(); self.events=queue.Queue(); self.thread=None
     def status(self,msg,n=0,total=0):
         self.events.put(('status',msg,n,total))
@@ -476,7 +480,7 @@ class Manager:
         try:
             entries=self.store.installed()
             self.events.put(('ready',loadable(entries,self.store.log)))
-            if self.cancel.is_set():
+            if self.cancel.is_set() or self.local_only:
                 return
             try:
                 remote=self.transport.manifest()
@@ -524,6 +528,7 @@ class Manager:
                         self.status('Module download or repair failed — '+('retrying' if attempt==0 else 'unavailable'))
                 else:
                     continue
+            self.events.put(('checked',getattr(self.transport,'last_app',None),remote,entries.copy()))
             if required<=set(loadable(entries,self.store.log)):
                 self.status('Modules ready')
             else:

@@ -9,12 +9,12 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = '0.1.1'
+VERSION = '0.1.2'
 PRODUCT = 'WoTQuartermasterLite'
 COPYRIGHT = 'ItsR0b0tNinja / CJ Shanks'
 FOLDERS = ('modules', 'components', 'database', 'accounts', 'assets', 'cache', 'updates', 'backups', 'logs')
 MARKER = '.quartermaster-lite'
-DEFAULTS = {'geometry': '', 'maximized': 'yes', 'monitor': '', 'monitor_x': '', 'monitor_y': ''}
+DEFAULTS = {'geometry': '', 'maximized': 'yes', 'monitor': '', 'monitor_x': '', 'monitor_y': '', 'selected_page': 'Advisor'}
 
 
 def atomic_text(path, value):

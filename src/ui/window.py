@@ -49,6 +49,7 @@ class Window(QMainWindow):
     def __init__(self, settings, logger):
         super().__init__()
         self.settings, self.logger = settings, logger
+        self.current_page='Advisor'
         self.setWindowTitle('Quartermaster Lite — v' + VERSION)
         self.setMinimumSize(1000, 600)
         self.resize(1440, 860)
@@ -80,13 +81,29 @@ class Window(QMainWindow):
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); scroll.setFixedHeight(65); l.addWidget(scroll)
         self.stack=QStackedWidget(); self.pages={}; l.addWidget(self.stack,1)
         for n,(title,version) in PAGES.items():
-            page=self.advisor() if n=='Advisor' else self.placeholder(title,version)
+            page=self.advisor() if n=='Advisor' else self.software_settings() if n=='Program Settings' else self.placeholder(title,version)
             area=QScrollArea(); area.setWidgetResizable(True); area.setWidget(page)
             self.pages[n]=area; self.stack.addWidget(area)
         self.navigate('Advisor')
         self.statusBar().showMessage(settings.warning or 'Application ready • Development foundation')
         self.module_progress=QProgressBar(); self.module_progress.setMaximumWidth(150); self.module_progress.hide(); self.statusBar().addPermanentWidget(self.module_progress)
+        self.update_indicator=QPushButton('Updates'); self.update_indicator.setStyleSheet('padding: 2px 8px;'); self.statusBar().addPermanentWidget(self.update_indicator)
         self.statusBar().addPermanentWidget(label('v'+VERSION+'  |  © '+COPYRIGHT,'muted'))
+
+    def software_settings(self):
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(16,16,16,16)
+        w,b=panel('Software updates')
+        b.addWidget(label('Application version: '+VERSION))
+        self.update_modules=label('Installed modules: —','muted'); b.addWidget(self.update_modules)
+        b.addWidget(label('Automatic checks: Enabled · Every 24 hours','muted'))
+        self.update_checked=label('Last checked: Not yet checked','muted'); b.addWidget(self.update_checked)
+        self.update_status=label('Ready','muted'); b.addWidget(self.update_status)
+        self.update_details=label('','muted'); b.addWidget(self.update_details)
+        self.update_check=QPushButton('Check for updates'); b.addWidget(self.update_check)
+        self.update_action=QPushButton('Download updates'); self.update_action.hide(); b.addWidget(self.update_action)
+        self.update_cancel=QPushButton('Cancel download'); self.update_cancel.hide(); b.addWidget(self.update_cancel)
+        b.addStretch(); layout.addWidget(w); layout.addStretch()
+        return page
 
     def nav_button(self, n):
         b=QPushButton(n); b.setCheckable(True); self.group.addButton(b); self.buttons[n]=b
@@ -112,12 +129,13 @@ class Window(QMainWindow):
     def module_status(self,message,n=0,total=0):
         self.statusBar().showMessage(message)
         if total:
-            self.module_progress.setRange(0,total)
-            self.module_progress.setValue(n); self.module_progress.show()
+            self.module_progress.setRange(0,100)
+            self.module_progress.setValue(min(100,int(n*100/total))); self.module_progress.show()
         else:
             self.module_progress.hide()
 
     def navigate(self,n):
+        self.current_page=n
         if n in self.module_factories:
             factory=self.module_factories.pop(n)
             try:
@@ -169,7 +187,7 @@ class Window(QMainWindow):
     def closeEvent(self,event):
         screen=self.screen()
         try:
-            self.settings.save(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if self.isMaximized() else 'no',monitor=screen.name() if screen else '',monitor_x=str(screen.geometry().x()) if screen else '',monitor_y=str(screen.geometry().y()) if screen else '')
+            self.settings.save(selected_page=self.current_page,geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if self.isMaximized() else 'no',monitor=screen.name() if screen else '',monitor_x=str(screen.geometry().x()) if screen else '',monitor_y=str(screen.geometry().y()) if screen else '')
         except OSError:
             self.logger.exception('Window state save failed')
         super().closeEvent(event)
