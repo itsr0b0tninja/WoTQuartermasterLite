@@ -1,9 +1,10 @@
 {
   "app": {
-    "sha256": "940a1a112429ab12dfadd7c10a20b0a4b82729cfda6b203035258905c26d3841",
-    "size": 49596044,
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.1/WoTQuartermasterLite.exe",
-    "version": "0.1.1"
+    "description": "Official software updater, module updates and recovery.",
+    "sha256": "d3b73df4efc3ed3b97071faf802b52ac731d3dee12ede227beb52b4d6463d4c9",
+    "size": 49625823,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.2/WoTQuartermasterLite.exe",
+    "version": "0.1.2"
   },
   "modules": [
     {
@@ -16,7 +17,7 @@
       "required": true,
       "sha256": "c88096adf0ec2d39ebd9783c54c213edf8a24df323f8f66c60812bcbd935d031",
       "size": 1314,
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.1/dummy-0.1.0.qmodule",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.2/dummy-0.1.0.qmodule",
       "version": "0.1.0"
     }
   ],
