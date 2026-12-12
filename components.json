@@ -1,10 +1,10 @@
 {
   "app": {
-    "description": "UPDATER TEST ONLY \u2014 same v0.1.2 functionality; no v0.1.3 feature additions.",
-    "sha256": "981e5d550b13370b77387bc1c3ba046de3eb7ee361c74adbe7d93bd94d034f39",
-    "size": 49628405,
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.03/WoTQuartermasterLite.exe",
-    "version": "0.1.3"
+    "description": "Official software updater, module updates and recovery.",
+    "sha256": "d3b73df4efc3ed3b97071faf802b52ac731d3dee12ede227beb52b4d6463d4c9",
+    "size": 49625823,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.2/WoTQuartermasterLite.exe",
+    "version": "0.1.2"
   },
   "modules": [
     {
