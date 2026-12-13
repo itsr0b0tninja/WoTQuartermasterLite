@@ -1,10 +1,10 @@
 {
   "app": {
-    "description": "App Settings redesign and corrective recovery/cleanup fixes.",
-    "sha256": "8cb83ab7333464c8a82aae94c06420d7b9b1b7a4e55177dda9f5bbb756f63e1d",
-    "size": 49775443,
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.1.4/WoTQuartermasterLite.exe",
-    "version": "0.1.4"
+    "description": "Shared database integration and App Settings sizing correction.",
+    "sha256": "f332f3b2f621a89256f34aea0115a09a054c1109bf117a45f443e642ef8d1776",
+    "size": 50732792,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.0/WoTQuartermasterLite.exe",
+    "version": "0.2.0"
   },
   "modules": [
     {
