@@ -127,20 +127,27 @@ def main(argv=None):
                     log.exception('UPDATE_HEALTH_FAILED'); failure.append(True); app.exit(1)
             QTimer.singleShot(250,health)
         if args.smoke_test or args.hold_test:
-            deadline=time.monotonic()+100
+            deadline=time.monotonic()+(150 if args.database_smoke else 100)
             stage_started=False
+            db_started=False
             def smoke():
-                nonlocal stage_started
+                nonlocal stage_started,db_started
                 if updates and updates.busy and time.monotonic()<deadline:
                     QTimer.singleShot(50,smoke); return
                 if args.database_smoke:
                     try:
+                        if not db_started:
+                            assert window.maintenance.check_db(True),'Database worker unavailable'
+                            db_started=True
+                            QTimer.singleShot(100,smoke);return
+                        if window.maintenance.busy and time.monotonic()<deadline:
+                            QTimer.singleShot(100,smoke);return
                         from ui.preferences import compiled_database_smoke
                         compiled_database_smoke(window)
                         log.info('DATABASE_SMOKE_READY')
                     except Exception:
                         log.exception('DATABASE_SMOKE_FAILED');failure.append(True)
-                    finally:window.close()
+                    window.close()
                     return
                 if args.maintenance_smoke:
                     try:

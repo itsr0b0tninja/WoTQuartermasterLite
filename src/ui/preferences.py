@@ -43,14 +43,13 @@ class ResponsivePanels(QWidget):
         width=max(1,self.layout_width or self.width())
         rows={}
         for i,frame in enumerate(self.panels):
-            layout=frame.layout(); layout.invalidate()
+            layout=frame.layout()
             avail=max(1,(width-(self.columns-1)*self.grid.spacing())//max(1,self.columns))
             h=max(layout.minimumSize().height(),layout.totalHeightForWidth(avail),layout.sizeHint().height())
             if frame.minimumHeight()!=h: frame.setMinimumHeight(h)
             rows[i//max(1,self.columns)]=max(rows.get(i//max(1,self.columns),0),h)
         total=sum(rows.values())+max(0,len(rows)-1)*self.grid.spacing()
         if self.minimumHeight()!=total:self.setMinimumHeight(total)
-        self.updateGeometry()
     def eventFilter(self,obj,event):
         if event.type()==QEvent.Type.Resize:
             if obj not in self.panels and obj is not self: self.arrange(event.size().width())
@@ -257,7 +256,12 @@ class Maintenance:
         if not manual and self.smoke:return False
         self.db_next=time.time()+int(self.w.settings.values['update_interval'])*3600
         auto=self.w.settings.values['download_mode']=='auto'
-        return self.db_job('Checking shared database',lambda:self.database.check(self.db_progress,auto))
+        def job():
+            # Disabling scheduled update checks still permits first installation
+            # and local verification; do not contact GitHub for a valid offline copy.
+            if not manual and self.w.settings.values['auto_updates']!='yes' and self.database.load():return self.database.status()
+            return self.database.check(self.db_progress,auto)
+        return self.db_job('Checking shared database',job)
     def install_db(self):
         if not self.db_offer:return
         target=self.db_offer
@@ -509,7 +513,7 @@ def compiled_database_smoke(w):
     # Actual official r2 downloaded by the CI harness; normal transport must
     # independently check the published manifest and install its bytes.
     d=w.maintenance.database
-    d.check()
+    assert not w.maintenance.busy
     assert d.active and d.active['game_version']=='2.4.2.1' and d.active['revision']==2
     assert d.active['sha256']=='f470e8bcbb4e9f508df512c343f79f851ceaf1952ab94318d5ce6d8f41c901c1'
     with d.read() as p:

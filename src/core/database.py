@@ -130,10 +130,11 @@ class Database:
     def install(self,m,progress=lambda n,t:None,repair=False):
         m=manifest_entry(m)
         with self.lock:
+            invalid=False
             try: state=self.state()
             except Exception:
-                # Do not overwrite an unreadable registry or guess ownership.
-                raise ValueError('Database registry damaged; retain it for recovery')
+                need(repair and self.pointer.is_file() and not unsafe(self.pointer),'Database registry damaged; use Repair database')
+                state={'current':None,'previous':None};invalid=True
             old=self.active
             if state['current']:
                 current=state['current']
@@ -149,11 +150,20 @@ class Database:
                     # Recheck destination before replacing; never write through links.
                     need(not unsafe(target),'Unsafe database destination')
                     os.replace(temp,target)
-                previous=old if old and old['name']!=m['name'] else state['previous']
-                if previous and previous['name']==m['name']:previous=None
-                if previous:
-                    try:verify(self.path(previous),previous)
-                    except Exception:previous=None
+                previous=None
+                # Retain a verified prior package, even if the formerly active
+                # package has subsequently been corrupted.
+                for prior in (old,state['current'],state['previous']):
+                    if prior and prior['name']!=m['name']:
+                        try:verify(self.path(prior),prior);previous=prior;break
+                        except Exception:continue
+                if invalid:
+                    # Preserve the malformed registry once, without adopting or
+                    # deleting packages whose provenance can no longer be proved.
+                    backup=checked_path(self.folder,'installed.invalid.json')
+                    if not backup.exists():
+                        raw=read_limited(self.pointer,LIMIT)
+                        with backup.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
                 self.save(m,previous)
                 self.active=m;self.active_stamp=self.stamp(m);self.info=info;self.note='Database verified and installed'
                 keep={x['name'] for x in (m,previous) if x}
@@ -195,7 +205,9 @@ class Database:
     def repair(self,progress=lambda n,t:None):
         with self.lock:
             try:s=self.state()
-            except Exception: raise ValueError('Database registry damaged; retain it for recovery')
+            except Exception:
+                # Only a fresh official manifest can recover a malformed registry.
+                return self.install(self.transport.manifest(),progress,repair=True)
             m=s['current'] or self.transport.manifest()
             return self.install(m,progress,repair=True)
     def verify_current(self):

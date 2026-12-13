@@ -64,5 +64,12 @@ class DatabaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):manifest_entry(self.m|{field:value})
         self.db.check();self.db.path(self.m).unlink();self.assertIsNone(self.db.load())
         self.db.repair();self.assertEqual(self.db.active,self.m)
+    def test_damaged_registry_repair(self):
+        self.db.check();self.db.pointer.write_text('invalid registry')
+        self.assertIsNone(self.db.load())
+        self.db.repair()
+        self.assertEqual(self.db.active,self.m)
+        self.assertEqual((self.db.folder/'installed.invalid.json').read_text(),'invalid registry')
+        self.assertEqual(self.t.downloads,1)
     def test_all_actual_sections(self):
         self.assertEqual(verify(self.file,self.m,deep=True),{'sections':73,'rules':233})
