@@ -1,0 +1,127 @@
+# Pre-1.0 policy: publish each approved, versioned main build only after its full test gate.
+# Keep the workflow_run selector aligned with the Windows build workflow if its name changes.
+name: Lite automatic development publication
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-development.yml']
+  workflow_run:
+    workflows: ['Lite v0.2.0 Windows candidate (publication separate)']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: lite-development-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event_name == 'push' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id || '49086903898' }}
+      BOOTSTRAP: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Verify successful tested main source
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/test-run.json"
+          python - <<'PY'
+          import os,json
+          r=json.load(open(os.environ['RUNNER_TEMP']+'/test-run.json'))
+          assert r['conclusion']=='success' and r['status']=='completed'
+          assert r['head_branch']=='main' and r['head_repository']['full_name']==os.environ['GITHUB_REPOSITORY']
+          assert r['path']=='.github/workflows/windows-build.yml'
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write('TESTED_SHA='+r['head_sha']+'\n')
+          PY
+          git fetch origin main
+          if [ "$BOOTSTRAP" = true ]; then
+            test "$TESTED_SHA" = 'dc33554879b623f646556e223dbfbadf7a650250'
+            test "$(git diff --name-only "$TESTED_SHA" origin/main)" = '.github/workflows/publish-development.yml'
+          else
+            test "$TESTED_SHA" = "$(git rev-parse origin/main)"
+          fi
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+      - name: Download exact tested release payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
+          python - <<'PY'
+          import os,json,re
+          a=[x for x in json.load(open(os.environ['RUNNER_TEMP']+'/artifacts.json'))['artifacts'] if re.fullmatch(r'lite-windows-v0\.\d+\.\d+',x['name']) and not x['expired']]
+          assert len(a)==1
+          if os.environ['BOOTSTRAP']=='true':
+              assert a[0]['id']==16664169486 and a[0]['digest']=='sha256:d18895e59eb242fe0e4d4540eda66cc7c6f45169c8f119878b0107d7a011111e'
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write('ARTIFACT_NAME='+a[0]['name']+'\n')
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Validate, publish, verify and activate development update
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess
+          p=pathlib.Path('dist'); data=json.loads((p/'components.json').read_text()); app=data['app']; v=app['version']
+          assert re.fullmatch(r'0\.\d+\.\d+',v)
+          source=subprocess.check_output(['git','show',os.environ['TESTED_SHA']+':src/core/foundation.py'],text=True)
+          assert "VERSION = '"+v+"'" in source.splitlines()
+          old=json.loads(pathlib.Path('components.json').read_text())['app']['version']
+          assert tuple(map(int,v.split('.')))>tuple(map(int,old.split('.')))
+          assert os.environ['ARTIFACT_NAME']=='lite-windows-v'+v
+          assert app['url']=='https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/releases/download/v'+v+'/WoTQuartermasterLite.exe'
+          expected={'components.json','WoTQuartermasterLite.exe.sha256'}
+          for item in [app,*data['modules']]:
+              name=item['url'].rsplit('/',1)[1]; assert re.fullmatch(r'[A-Za-z0-9_.-]+',name)
+              assert item['url'].startswith('https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/releases/download/')
+              raw=(p/name).read_bytes(); assert len(raw)==item['size'] and hashlib.sha256(raw).hexdigest()==item['sha256']
+              expected.add(name)
+          assert {x.name for x in p.iterdir()}==expected
+          if os.environ['BOOTSTRAP']=='true': assert app['sha256']=='f332f3b2f621a89256f34aea0115a09a054c1109bf117a45f443e642ef8d1776'
+          pathlib.Path(os.environ['RUNNER_TEMP']+'/version').write_text(v)
+          PY
+          V="$(cat "$RUNNER_TEMP/version")"
+          (cd dist && tr -d '\r' < WoTQuartermasterLite.exe.sha256 | sha256sum -c -)
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          if gh release view "v$V" >/dev/null 2>&1; then echo 'Release exists; refusing to overwrite'; exit 1; fi
+          gh release create "v$V" dist/* --target "$TESTED_SHA" --title "WoTQuartermasterLite v$V" --prerelease --notes "Verified development build. Windows x64, unsigned. Automated tests passed; live acceptance pending."
+          mkdir verified
+          gh release download "v$V" --dir verified --pattern '*'
+          for f in dist/*; do cmp "$f" "verified/$(basename "$f")"; done
+          (cd verified && tr -d '\r' < WoTQuartermasterLite.exe.sha256 | sha256sum -c -)
+          # Existing module URLs may point to an older immutable release.
+          # Verify those exact public assets as well before activating the manifest.
+          python - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,tempfile
+          data=json.loads(pathlib.Path('verified/components.json').read_text())
+          for item in data['modules']:
+              tag,name=item['url'].split('/releases/download/',1)[1].split('/')
+              with tempfile.TemporaryDirectory() as d:
+                  subprocess.run(['gh','release','download',tag,'--dir',d,'--pattern',name],check=True)
+                  raw=(pathlib.Path(d)/name).read_bytes()
+                  assert len(raw)==item['size'] and hashlib.sha256(raw).hexdigest()==item['sha256']
+          PY
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          cp verified/components.json components.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add components.json
+          git commit -m "Publish verified v$V development component manifest [skip ci]"
+          git push origin HEAD:main
+          gh api "repos/$GITHUB_REPOSITORY/contents/components.json" --jq .content | base64 -d > verified/manifest-readback.json
+          cmp components.json verified/manifest-readback.json
