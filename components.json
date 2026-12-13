@@ -1,10 +1,21 @@
 {
   "app": {
-    "description": "Shared database integration and App Settings sizing correction.",
-    "sha256": "f332f3b2f621a89256f34aea0115a09a054c1109bf117a45f443e642ef8d1776",
-    "size": 50732792,
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.0/WoTQuartermasterLite.exe",
-    "version": "0.2.0"
+    "description": "Integrated independent read-only Connector Lite, installation, heartbeat and recovery.",
+    "sha256": "14de9155e3acded224318d4b0d43e0a3341504bde8d23bdc0329e5f56f21f877",
+    "size": 50999652,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.1/WoTQuartermasterLite.exe",
+    "version": "0.2.1"
+  },
+  "connector": {
+    "game_versions": [
+      "2.4.2.1"
+    ],
+    "min_app_version": "0.2.1",
+    "protocol": 1,
+    "sha256": "464aeac2d5fd5359fd3de6424c174094942f65595c23670eb92367f8bc65b2f5",
+    "size": 4195,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.1/wot_quartermaster_lite_connector-0.1.0.wotmod",
+    "version": "0.1.0"
   },
   "modules": [
     {
