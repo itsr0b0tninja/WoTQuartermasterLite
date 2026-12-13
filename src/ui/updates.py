@@ -163,6 +163,7 @@ class Updates:
             return
         app,remote,entries=self.check_result
         self.remote=remote; self.entries=entries
+        if getattr(self.window,'maintenance',None):self.window.maintenance.connector.set_available(getattr(self.transport,'last_connector',None))
         if getattr(self.window,'maintenance',None): self.window.maintenance.refresh_modules()
         self.last_checked=time.time()
         try: save_json(rootpath(self.root,'check.json'),{'time':self.last_checked})

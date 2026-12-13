@@ -1,0 +1,134 @@
+"""UI adapter: bounded local poll worker and shared maintenance operations."""
+from datetime import datetime
+import hashlib,json,queue,threading,time
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QFileDialog
+from core.connector import Connector,detect_game,version,entry,MOD,INI,config_bytes
+from core.modules import Transport
+
+class ConnectorController:
+    def __init__(self,w,maintenance,smoke):
+        self.w=w;self.m=maintenance;self.smoke=smoke
+        self.core=Connector(maintenance.root,maintenance.store.log)
+        self.worker=None;self.results=queue.Queue()
+        self.timer=QTimer(w);self.timer.setInterval(5000);self.timer.timeout.connect(self.poll)
+        self.delivery=QTimer(w);self.delivery.setInterval(100);self.delivery.timeout.connect(self.deliver)
+        self.region_loaded=False
+        for n,fn in [('connector_select',self.choose),('connector_detect',self.detect),('connector_check',self.check),
+                     ('connector_install',self.install),('connector_verify',self.verify),('connector_repair',self.repair),
+                     ('connector_remove',self.remove),('connector_previous',self.previous)]:
+            getattr(w,n).clicked.connect(fn)
+        self.refresh()
+    def start(self):
+        self.smoke=False;self.timer.start();QTimer.singleShot(100,self.poll)
+    def close(self):
+        self.timer.stop();self.delivery.stop()
+        if self.worker:self.worker.join(timeout=9)
+    def poll(self):
+        if self.smoke or self.worker or self.m.busy or self.m.updates.busy or self.m.updates.health:return
+        def work():
+            self.results.put(self.core.poll())
+        self.worker=threading.Thread(target=work,daemon=True,name='Lite Connector heartbeat');self.worker.start();self.delivery.start()
+    def deliver(self):
+        try:r=self.results.get_nowait()
+        except queue.Empty:return
+        self.worker.join();self.worker=None;self.delivery.stop();self.refresh(r)
+    def set_available(self,e):
+        try:self.core.set_available(e)
+        except Exception:self.m.store.log.warning('CONNECTOR_MANIFEST_REJECTED')
+        self.refresh();self.poll()
+    def refresh(self,r=None):
+        w=self.w;i=r or self.core.info; installed=i.get('installed'); avail=self.core.available
+        if not self.region_loaded and i.get('region') in ('eu','na','asia'):
+            w.connector_region.setCurrentIndex(w.connector_region.findData(i['region']));self.region_loaded=True
+        game=i.get('game');patch=i.get('patch')
+        w.connector_location.setText('Game folder: '+(game or 'Not detected')+'\nGame version: '+(patch or '—'))
+        w.connector_region.setEnabled(not installed and not self.m.busy)
+        status=i.get('state','Not installed')
+        upgrade=bool(installed and avail and version(avail['version'])>version(installed))
+        lines=['Connection: '+status,'Installed Connector: '+(installed or 'Not installed'),
+               'Available Connector: '+(avail['version'] if avail else 'Not yet checked')]
+        if avail and patch and patch not in avail['game_versions']:lines.append('Available Connector not verified for this game version')
+        elif upgrade:lines.append('Connector update available — close game before installing')
+        lines+=['Account: '+(i.get('account') or '—'),'Selected tank: '+((i['tank']['name']+' ('+str(i['tank']['tank_id'])+')') if i.get('tank') else '—'),
+                'Last successful communication: '+(datetime.fromtimestamp(i['heartbeat']).strftime('%d/%m/%Y %H:%M:%S') if i.get('heartbeat') else '—')]
+        w.connector_details.setText('\n'.join(lines))
+        w.connector_header.setText('Connector: '+('connected' if status=='Connected' else 'not installed' if not installed else 'waiting'))
+        w.connector_indicator.setText('Connector: '+('update available' if upgrade else 'connected' if status=='Connected' else 'not installed' if not installed else 'waiting'))
+        w.account_status.setText('Account\n'+('Connected' if i.get('account') else 'Not connected'))
+        idle=not self.m.busy and not self.m.updates.busy and not self.m.updates.health
+        w.connector_install.setEnabled(idle and bool(game))
+        w.connector_install.setText('Install Connector' if not installed else 'Install update' if upgrade else 'Reinstall Connector')
+        for b in (w.connector_verify,w.connector_remove,w.connector_repair):b.setEnabled(idle and bool(installed))
+        w.connector_previous.setEnabled(idle and bool(i.get('previous')))
+        w.connector_check.setEnabled(idle)
+        w.connector_select.setEnabled(idle and not installed);w.connector_detect.setEnabled(idle and not installed)
+    def op(self,label,fn):
+        def done(result):self.refresh(result);self.w.module_status(result['state']);self.poll()
+        return self.m.start(label,fn,done)
+    def choose(self):
+        path=QFileDialog.getExistingDirectory(self.w,'Select World of Tanks installation',self.core.info.get('game') or '')
+        if path:
+            region=self.w.connector_region.currentData()
+            self.op('Selecting game folder',lambda:self.core.select(path,region))
+    def detect(self):
+        region=self.w.connector_region.currentData()
+        def job():
+            p=detect_game()
+            if p is None:return self.core.report('Game folder not found')
+            return self.core.select(p,region)
+        self.op('Detecting game installation',job)
+    def check(self):self.op('Checking Connector updates',self.core.check)
+    def install(self):
+        game=self.core.info.get('game');region=self.w.connector_region.currentData()
+        if not game:return
+        if not self.m.confirm('Install Connector Lite','Close World of Tanks before continuing. Install the official compatible Lite Connector in the selected game folder?'):return
+        def job():
+            self.core.select(game,region)
+            # Use the software manifest and verified local payload; an installed
+            # same-version Connector can be repaired offline.
+            if self.core.available is None:
+                try:self.core.check()
+                except Exception:
+                    if self.core.state()['current'] is None:raise
+            return self.core.install(progress=self.m.db_progress)
+        self.op('Installing Connector Lite',job)
+    def verify(self):self.op('Verifying Connector Lite',self.core.verify)
+    def repair(self):
+        if self.m.confirm('Repair Connector Lite','Close World of Tanks. Verify or replace only Lite-owned files?'):
+            self.op('Repairing Connector Lite',lambda:self.core.repair(self.m.db_progress))
+    def remove(self):
+        if self.m.confirm('Uninstall Connector Lite','Close World of Tanks. Remove only the Lite Connector and its configuration? Full and Master Collector will remain untouched.'):
+            self.op('Removing Connector Lite',self.core.uninstall)
+    def previous(self):
+        if self.m.confirm('Restore previous Connector','Close World of Tanks. Restore the previous verified compatible Lite Connector?'):
+            self.op('Restoring Connector Lite',lambda:self.core.rollback(self.m.db_progress))
+
+def compiled_connector_smoke(w,fixture):
+    """Explicit CI-only disposable game folder and exact compiled wotmod."""
+    fixture=Path(fixture).resolve(strict=True);e=entry(json.loads(fixture.read_text(encoding='utf-8')))
+    raw=(fixture.parent/e['url'].rsplit('/',1)[1]).read_bytes()
+    class Local:
+        def download(self,e,p,cancel,progress):p.write_bytes(raw);progress(e['size'],e['size'])
+    root=w.maintenance.root;game=root/'cache'/'connector-smoke-game';patch=e['game_versions'][0]
+    mods=game/'mods'/patch;mods.mkdir(parents=True)
+    (game/'WorldOfTanks.exe').touch();(game/'version.xml').write_text('<root><version>'+patch+'</version></root>')
+    others={mods/n:b'untouched' for n in ('connector.ini','wot_companion_connector.wotmod','master-connector.ini','wot_master_connector.wotmod')}
+    for p,b in others.items():p.write_bytes(b)
+    ctrl=w.maintenance.connector;c=Connector(root,w.logger,Local(),lambda:True);ctrl.core=c
+    c.select(game,'eu');c.set_available(e);c.install();c.verify()
+    assert (mods/MOD).read_bytes()==raw and (mods/INI).read_bytes()==config_bytes(c.folder,'eu',c.owner)
+    s=dict(schema=1,connector_version=e['version'],installation=c.owner,region='eu',game_version=patch,session='b'*32,revision=1,heartbeat_at=time.time(),status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)
+    (c.folder/'connector.json').write_text(json.dumps(s));r=c.poll();assert r['state']=='Connected'
+    w.navigate('App Settings');w.select_settings('connector');ctrl.refresh(r)
+    from PySide6.QtWidgets import QApplication
+    QApplication.processEvents()
+    assert 'AMX 38' in w.connector_details.text() and w.connector_verify.isVisible()
+    s.update(revision=2,status='outside_garage',account=None,selected_tank=None,heartbeat_at=time.time())
+    (c.folder/'connector.json').write_text(json.dumps(s));assert c.poll()['state']=='Outside garage'
+    (mods/MOD).write_bytes(b'corrupt');assert 'damaged' in c.poll()['state'];c.repair();c.verify()
+    c.uninstall();assert not (mods/MOD).exists() and not (mods/INI).exists()
+    assert all(p.read_bytes()==b for p,b in others.items())
+    assert list((root/'accounts').iterdir())==[]
+    ctrl.refresh()

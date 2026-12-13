@@ -2,11 +2,8 @@
 # Keep the workflow_run selector aligned with the Windows build workflow if its name changes.
 name: Lite automatic development publication
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/publish-development.yml']
   workflow_run:
-    workflows: ['Lite v0.2.0 Windows candidate (publication separate)']
+    workflows: ['Lite Windows development build']
     types: [completed]
     branches: [main]
 permissions:
@@ -17,13 +14,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.event_name == 'push' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main')
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ github.event.workflow_run.id || '49086903898' }}
-      BOOTSTRAP: ${{ github.event_name == 'push' }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,12 +40,7 @@ jobs:
           PY
           TESTED_SHA="$(python -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/test-run.json"))["head_sha"])')"
           git fetch origin main
-          if [ "$BOOTSTRAP" = true ]; then
-            test "$TESTED_SHA" = 'dc33554879b623f646556e223dbfbadf7a650250'
-            test "$(git diff --name-only "$TESTED_SHA" origin/main)" = '.github/workflows/publish-development.yml'
-          else
-            test "$TESTED_SHA" = "$(git rev-parse origin/main)"
-          fi
+          test "$TESTED_SHA" = "$(git rev-parse origin/main)"
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
       - name: Download exact tested release payload
         shell: bash
@@ -60,8 +51,6 @@ jobs:
           import os,json,re
           a=[x for x in json.load(open(os.environ['RUNNER_TEMP']+'/artifacts.json'))['artifacts'] if re.fullmatch(r'lite-windows-v0\.\d+\.\d+',x['name']) and not x['expired']]
           assert len(a)==1
-          if os.environ['BOOTSTRAP']=='true':
-              assert a[0]['id']==16664169486 and a[0]['digest']=='sha256:d18895e59eb242fe0e4d4540eda66cc7c6f45169c8f119878b0107d7a011111e'
           with open(os.environ['GITHUB_ENV'],'a') as f: f.write('ARTIFACT_NAME='+a[0]['name']+'\n')
           PY
       - uses: actions/download-artifact@v4
@@ -85,13 +74,18 @@ jobs:
           assert os.environ['ARTIFACT_NAME']=='lite-windows-v'+v
           assert app['url']=='https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/releases/download/v'+v+'/WoTQuartermasterLite.exe'
           expected={'components.json','WoTQuartermasterLite.exe.sha256'}
-          for item in [app,*data['modules']]:
+          connector=data.get('connector')
+          if connector:
+              assert connector['protocol']==1 and connector['min_app_version']
+              assert re.fullmatch(r'0\.\d+\.\d+',connector['version'])
+              assert connector['url'].rsplit('/',1)[1]=='wot_quartermaster_lite_connector-'+connector['version']+'.wotmod'
+              assert connector['game_versions'] and all(re.fullmatch(r'\d+\.\d+\.\d+\.\d+',x) for x in connector['game_versions'])
+          for item in [app,*data['modules'],*([connector] if connector else [])]:
               name=item['url'].rsplit('/',1)[1]; assert re.fullmatch(r'[A-Za-z0-9_.-]+',name)
               assert item['url'].startswith('https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/releases/download/')
               raw=(p/name).read_bytes(); assert len(raw)==item['size'] and hashlib.sha256(raw).hexdigest()==item['sha256']
               expected.add(name)
           assert {x.name for x in p.iterdir()}==expected
-          if os.environ['BOOTSTRAP']=='true': assert app['sha256']=='f332f3b2f621a89256f34aea0115a09a054c1109bf117a45f443e642ef8d1776'
           pathlib.Path(os.environ['RUNNER_TEMP']+'/version').write_text(v)
           PY
           V="$(cat "$RUNNER_TEMP/version")"
@@ -109,7 +103,7 @@ jobs:
           python - <<'PY'
           import hashlib,json,os,pathlib,subprocess,tempfile
           data=json.loads(pathlib.Path('verified/components.json').read_text())
-          for item in data['modules']:
+          for item in [*data['modules'],*([data['connector']] if data.get('connector') else [])]:
               tag,name=item['url'].split('/releases/download/',1)[1].split('/')
               with tempfile.TemporaryDirectory() as d:
                   subprocess.run(['gh','release','download',tag,'--dir',d,'--pattern',name],check=True)

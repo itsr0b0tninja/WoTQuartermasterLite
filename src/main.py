@@ -43,9 +43,11 @@ def main(argv=None):
     parser.add_argument('--update-smoke',choices=('stage','now'))
     parser.add_argument('--maintenance-smoke',choices=('exercise','rollback','rollback-normal'))
     parser.add_argument('--database-smoke',action='store_true')
+    parser.add_argument('--connector-smoke',type=Path)
     parser.add_argument('--update-helper')
     parser.add_argument('--update-health')
     args=parser.parse_args(argv)
+    if args.connector_smoke and not (args.smoke_test and args.root and not args.update_health and not args.update_helper and not args.update_smoke and not args.database_smoke):return 2
     if args.database_smoke and not (args.smoke_test and args.root and not args.update_health and not args.update_helper and not args.update_smoke):return 2
     if args.maintenance_smoke and not (args.smoke_test and args.root and args.module_smoke_base and args.expect_module=='yes' and not args.update_smoke): return 2
     if args.update_helper:
@@ -134,6 +136,15 @@ def main(argv=None):
                 nonlocal stage_started,db_started
                 if updates and updates.busy and time.monotonic()<deadline:
                     QTimer.singleShot(50,smoke); return
+                if args.connector_smoke:
+                    try:
+                        from ui.connector import compiled_connector_smoke
+                        compiled_connector_smoke(window,args.connector_smoke)
+                        log.info('CONNECTOR_SMOKE_READY')
+                    except Exception:
+                        log.exception('CONNECTOR_SMOKE_FAILED');failure.append(True)
+                    window.close()
+                    return
                 if args.database_smoke:
                     try:
                         if not db_started:

@@ -1,16 +1,34 @@
-name: Lite v0.2.0 Windows candidate (publication separate)
+name: Lite Windows development build
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'assets/**', 'tests/**', 'module-src/**', 'tools/**', 'requirements.txt', 'version_info.txt', '.github/workflows/windows-build.yml']
+    paths: ['src/**', 'connector-lite/**', 'assets/**', 'tests/**', 'module-src/**', 'tools/**', 'requirements.txt', 'version_info.txt', '.github/workflows/windows-build.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: lite-020
+  group: lite-021
   cancel-in-progress: false
 jobs:
+  connector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test actual Python 2.7 Connector
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python test_connector.py
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python build.py
+          mkdir connector-dist
+          cp connector-lite/*.wotmod connector-dist/
+          python tools/connector_manifest.py connector-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connector-lite-tested
+          path: connector-dist/*
+          if-no-files-found: error
   windows:
+    needs: connector
     runs-on: windows-2022
     timeout-minutes: 40
     env:
@@ -21,6 +39,10 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: connector-lite-tested
+          path: connector-dist
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Download actual published database fixture
@@ -45,7 +67,7 @@ jobs:
           Copy-Item dist/WoTQuartermasterLite.exe $root
           $exe = Join-Path $root 'WoTQuartermasterLite.exe'
           $v = (Get-Item $exe).VersionInfo
-          if ($v.ProductVersion -ne '0.2.0' -or $v.FileVersion -ne '0.2.0.0' -or $v.ProductName -ne 'WoTQuartermasterLite') { throw 'Version metadata mismatch' }
+          if ($v.ProductVersion -ne '0.2.1' -or $v.FileVersion -ne '0.2.1.0' -or $v.ProductName -ne 'WoTQuartermasterLite') { throw 'Version metadata mismatch' }
           function Run-Smoke([int]$expected=0) {
             $p=Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
             if (!$p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Smoke timeout' }
@@ -83,6 +105,8 @@ jobs:
           if (!$p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw 'Database smoke timeout' }
           if ($p.ExitCode -ne 0) { Get-Content "$root/logs/quartermaster.log"; throw 'Database smoke failed' }
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'DATABASE_SMOKE_READY' -Quiet)) { throw 'Database smoke log missing' }
+      - name: Test actual compiled Connector through compiled EXE
+        run: python tools/smoke_connector.py
       - name: Build official module and manifest
         run: python tools/build_module.py
       - name: Test external module in compiled EXE
@@ -91,20 +115,20 @@ jobs:
         run: python tools/build_update_fixture.py
       - name: Test compiled updater installation, startup, rollback and recovery
         run: python tools/smoke_updates.py
-      - name: Verify upgrade and recovery using published v0.1.4 and exact v0.2.0 payload
+      - name: Verify upgrade and recovery using published v0.2.0 and exact v0.2.1 payload
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
-          gh release download v0.1.4 --repo itsr0b0tninja/WoTQuartermasterLite --dir accepted --pattern 'WoTQuartermasterLite.exe'
+          gh release download v0.2.0 --repo itsr0b0tninja/WoTQuartermasterLite --dir accepted --pattern 'WoTQuartermasterLite.exe'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release download v0.1.03 --repo itsr0b0tninja/WoTQuartermasterLite --dir accepted --pattern 'dummy-0.1.1.qmodule'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/smoke_release_020.py
+          python tools/smoke_release_021.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: lite-windows-v0.2.0
-          path: release-020/*
+          name: lite-windows-v0.2.1
+          path: release-021/*
           if-no-files-found: error

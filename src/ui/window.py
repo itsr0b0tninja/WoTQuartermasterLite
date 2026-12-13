@@ -70,11 +70,11 @@ class Window(QMainWindow):
         logo = QLabel(); logo.setPixmap(self.header_pixmap.scaled(60,60,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)); h.addWidget(logo)
         brand = QVBoxLayout(); brand.setSpacing(0)
         brand.addWidget(label('QUARTERMASTER', 'brand')); brand.addWidget(label('LITE', 'accent')); h.addLayout(brand)
-        h.addStretch(); h.addWidget(label('Connector: unavailable', 'muted'))
+        h.addStretch(); self.connector_header=label('Connector: not installed','muted');h.addWidget(self.connector_header)
         self.buttons = {}; self.group = QButtonGroup(self); self.group.setExclusive(True)
         for n in ('Program Settings','App Settings'):
             h.addWidget(self.nav_button(n))
-        h.addWidget(label('Account\nNot connected', 'muted')); l.addWidget(header)
+        self.account_status=label('Account\nNot connected','muted');h.addWidget(self.account_status); l.addWidget(header)
         nav = QFrame(); nav.setObjectName('navigation'); row=QHBoxLayout(nav); row.setContentsMargins(12,6,12,6)
         for n in list(PAGES)[:-2]: row.addWidget(self.nav_button(n))
         self.nav_layout=row; self.module_factories={}
@@ -90,6 +90,8 @@ class Window(QMainWindow):
         self.navigate('Advisor')
         self.statusBar().showMessage(settings.warning or 'Application ready • Development foundation')
         self.module_progress=QProgressBar(); self.module_progress.setMaximumWidth(150); self.module_progress.hide(); self.statusBar().addPermanentWidget(self.module_progress)
+        self.connector_indicator=QPushButton('Connector'); self.connector_indicator.setStyleSheet('padding: 2px 8px;'); self.statusBar().addPermanentWidget(self.connector_indicator)
+        self.connector_indicator.clicked.connect(lambda:(self.navigate('App Settings'),self.select_settings('connector')))
         self.update_indicator=QPushButton('Updates'); self.update_indicator.setStyleSheet('padding: 2px 8px;'); self.statusBar().addPermanentWidget(self.update_indicator)
         self.statusBar().addPermanentWidget(label('v'+VERSION+'  |  © '+COPYRIGHT,'muted'))
 

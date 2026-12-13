@@ -202,7 +202,7 @@ class Transport:
         with self.open(MANIFEST) as response:
             raw=response.read(MAX_MANIFEST+1)
         entries=parse_manifest(raw)
-        self.last_app=parse_json(raw)['app']
+        parsed=parse_json(raw); self.last_app=parsed['app']; self.last_connector=parsed.get('connector')
         return entries
 
     def download(self,entry,path,cancel,progress):
@@ -246,7 +246,7 @@ class SmokeTransport(Transport):
         if hashlib.sha256(raw).hexdigest()!=self.manifest_sha:
             raise ValueError('Untrusted smoke manifest')
         entries=parse_manifest(raw)
-        self.last_app=parse_json(raw)['app']
+        parsed=parse_json(raw); self.last_app=parsed['app']; self.last_connector=parsed.get('connector')
         return entries
 
 def safe_name(name):

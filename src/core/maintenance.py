@@ -170,12 +170,12 @@ def export_logs(root,target):
             out.flush(); os.fsync(out.fileno())
         os.replace(name,target)
     finally: Path(name).unlink(missing_ok=True)
-def summary(root,loaded,failed,update,database='Not available'):
+def summary(root,loaded,failed,update,database='Not available',connector='Not available'):
     from .updater import previous_result
     return '\n'.join(['Quartermaster Lite diagnostics','Application: '+VERSION,
         'Operating system: '+platform.system()+' '+platform.release()+' '+platform.machine(),
         'Loaded modules: '+', '.join(mid+' '+e['version'] for mid,e in loaded.items()),
         'Failed modules: '+', '.join(str(x) for x in failed),
         'Update status: '+clean(update),'Last update result: '+str(previous_result(root).get('status','None')),
-        'Connector: Not available','Database: '+clean(database),
+        'Connector: '+clean(connector),'Database: '+clean(database),
         'Recent warnings/errors:', '\n'.join(l for l in recent_logs(root,100).splitlines() if ' WARNING ' in l or ' ERROR ' in l)[-4000:]])

@@ -15,9 +15,10 @@ from core.maintenance import (backup_due,create_backup,inspect_backup,backup_pat
     restore_marker,storage,clear_cache,clear_redundant,recent_logs,export_logs,summary)
 from core.updater import can_install,prepare_previous,start_helper,previous_plan,rootpath,pending
 from core.database import Database,description,version as db_version
+from ui.connector import ConnectorController
 
 CATEGORIES_UI=(('appearance','Appearance'),('updates','Updates'),('modules','Modules'),
-    ('database','Database'),('diagnostics','Diagnostics'),('logs','Logging'),('storage','Storage'),('recovery','Backup & recovery'))
+    ('database','Database'),('connector','Connector'),('diagnostics','Diagnostics'),('logs','Logging'),('storage','Storage'),('recovery','Backup & recovery'))
 
 class ResponsivePanels(QWidget):
     def __init__(self):
@@ -133,6 +134,17 @@ def make_settings(w,label,panel):
     b=section('Database maintenance','database')
     actions(b,[('db_check','Check for updates'),('db_update','Install update'),('db_verify','Verify database'),('db_repair','Repair database'),('db_rollback','Restore previous')],True)
     b.addWidget(label('Keep the current and one previous verified package. No restart required for database updates.','muted'))
+    b=section('World of Tanks installation','connector')
+    w.connector_location=label('Game folder not yet detected','muted'); b.addWidget(w.connector_location)
+    w.connector_region=QComboBox()
+    for region in ('eu','na','asia'):w.connector_region.addItem(region.upper(),region)
+    b.addWidget(label('Account region','muted'));b.addWidget(w.connector_region)
+    actions(b,[('connector_select','Choose game folder'),('connector_detect','Detect game')],True)
+    b.addWidget(label('Full and Master Collector use separate mods and configuration files. Only Lite-owned files are changed.','muted'))
+    b=section('Connector status and maintenance','connector')
+    w.connector_details=label('Not yet checked','muted');w.connector_details.setTextFormat(Qt.TextFormat.PlainText); b.addWidget(w.connector_details)
+    actions(b,[('connector_check','Check for updates'),('connector_install','Install / update'),('connector_verify','Verify'),('connector_repair','Repair'),('connector_remove','Uninstall'),('connector_previous','Restore previous')],True)
+    b.addWidget(label('Close World of Tanks before changing the Connector. Account and selected tank are read only in the garage.','muted'))
     b=section('System information','diagnostics')
     w.diagnostic_details=label('Refresh diagnostics to measure this installation','muted'); b.addWidget(w.diagnostic_details)
     actions(b,[('refresh_diag','Refresh'),('copy_diag','Copy diagnostics')],True)
@@ -219,6 +231,7 @@ class Maintenance:
         self.db_next=0;self.db_events=queue.Queue();self.db_offer=None
         for n,fn in [('db_check',lambda:self.check_db(True)),('db_update',self.install_db),('db_verify',self.verify_db),('db_repair',self.repair_db),('db_rollback',self.rollback_db)]:getattr(w,n).clicked.connect(fn)
         self.render_db()
+        self.connector=ConnectorController(w,self,smoke)
         for name,fn in [('verify_module',lambda:self.verify(False)),('verify_all',lambda:self.verify(True)),('repair_module',lambda:self.repair(False)),('repair_all',lambda:self.repair(True)),
             ('view_logs',self.view_logs),('open_logs',lambda:os.startfile(self.root/'logs')),('copy_diag',self.copy_diag),('refresh_diag',lambda:self.diagnostics(False)),('export_logs',self.export),('clear_logs',self.clear_logs),
             ('open_root',lambda:os.startfile(self.root)),('refresh_storage',self.refresh),('clean_cache',lambda:self.clean(False)),('clean_updates',lambda:self.clean(True)),
@@ -227,7 +240,7 @@ class Maintenance:
         self.refresh_modules()
         if not smoke: self.start_schedule()
     def start_schedule(self):
-        self.smoke=False; self.schedule.start(); QTimer.singleShot(500,self.tick)
+        self.smoke=False; self.schedule.start(); self.connector.start(); QTimer.singleShot(500,self.tick)
     def tick(self):
         if self.busy or self.updates.busy or self.updates.health or restore_marker(self.root).exists(): return
         if time.time()>=self.db_next and (self.db_next==0 or self.w.settings.values['auto_updates']=='yes'):
@@ -304,15 +317,16 @@ class Maintenance:
         else:
             self.w.module_status('Maintenance complete')
             if done: done(value)
-        self.refresh_modules();self.render_db()
+        self.refresh_modules();self.render_db();self.connector.refresh()
     def close(self):
-        self.schedule.stop(); self.poller.stop()
+        self.schedule.stop(); self.poller.stop(); self.connector.close()
         if self.thread: self.thread.join(timeout=8)
     def opened(self):
         self.refresh_modules()
         if self.updates.busy or self.busy or self.updates.health or self.smoke: return
         key=self.w.settings_category
         if key=='database':self.render_db()
+        if key=='connector':self.connector.refresh();self.connector.poll()
         if key=='diagnostics': QTimer.singleShot(0,lambda:self.diagnostics(False) if self.w.settings_category=='diagnostics' else None)
         elif key in ('storage','recovery'): QTimer.singleShot(0,self.refresh)
     def entries(self):
@@ -383,7 +397,7 @@ class Maintenance:
         def done(text):
             self.show_diagnostics(text)
             if copy: QApplication.clipboard().setText(text); self.w.module_status('Diagnostic summary copied')
-        self.start('Preparing diagnostics',lambda:summary(self.root,loaded,failed,status,self.database.status())+'\n'+metrics(),done,True)
+        self.start('Preparing diagnostics',lambda:summary(self.root,loaded,failed,status,self.database.status(),self.connector.core.diagnostic())+'\n'+metrics(),done,True)
     def export(self):
         path,_=QFileDialog.getSaveFileName(self.w,'Export sanitized logs','quartermaster-logs.txt','Text files (*.txt)')
         if not path: return
@@ -404,7 +418,7 @@ class Maintenance:
         def job():
             try: meta,_=inspect_backup(backup_path(self.root))
             except Exception: meta=None
-            return storage(self.root),meta,summary(self.root,loaded,failed,status,self.database.status())+'\n'+metrics()
+            return storage(self.root),meta,summary(self.root,loaded,failed,status,self.database.status(),self.connector.core.diagnostic())+'\n'+metrics()
         def done(result):
             sizes,meta,diag=result; self.show_diagnostics(diag)
             self.w.storage_details.setText(f"Total: {sum(sizes.values())/1024**2:.2f} MiB\n"+'\n'.join(f'{k}: {v/1024**2:.2f} MiB' for k,v in sizes.items()))
