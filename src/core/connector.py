@@ -93,7 +93,7 @@ class Connector:
         need(HEX32.fullmatch(self.owner),'Invalid Lite installation identifier')
         self.lock=threading.RLock()
         self.available=None;self.last=None;self.last_digest=None;self.retired=set();self.last_state=None
-        self.mod_stamp=None;self.mod_ok=False;self.process_cache=(0,None)
+        self.mod_stamp=None;self.mod_ok=False;self.process_cache=(0,None);self.last_heartbeat=None
         self.info={'state':'Not installed','game':None,'patch':None,'installed':None,'available':None,'account':None,'tank':None,'heartbeat':None}
     def state(self):
         if not self.meta.exists():return {'game':None,'region':'eu','patch':None,'current':None,'previous':None}
@@ -170,6 +170,13 @@ class Connector:
                 if target['version']==m['current']['version']:need(target==m['current'],'Conflicting same-version Connector')
             need(self.closed(),'Close World of Tanks before installing or repairing Connector')
             mod,ini=self.paths(game,patch);self.owned(m,mod,ini)
+            # Full's duplicate member guard, limited to the active mods directory.
+            # Other connectors have different members and are never changed.
+            for p in mod.parent.glob('*.wotmod'):
+                if p==mod or unsafe(p):continue
+                try:
+                    with zipfile.ZipFile(p) as z:need(MEMBER not in z.namelist(),'Another copy of Lite Connector is installed: '+p.name)
+                except zipfile.BadZipFile:continue
             raw=self.obtain(target,progress)
             self.folder.mkdir(exist_ok=True)
             config=config_bytes(self.folder,m['region'],self.owner)
@@ -193,7 +200,7 @@ class Connector:
                     if old[p] is None:p.unlink(missing_ok=True)
                     else:atomic_bytes(p,old[p])
                 raise
-            self.mod_stamp=None;self.last=None;self.retired.clear();self.last_digest=None;self.process_cache=(0,None)
+            self.mod_stamp=None;self.last=None;self.retired.clear();self.last_digest=None;self.process_cache=(0,None);self.last_heartbeat=None
             # Previous cache belongs to this portable Lite instance, not the game.
             try:checked_path(self.folder,'connector.json').unlink(missing_ok=True)
             except OSError:self.log.warning('CONNECTOR_OLD_SNAPSHOT_RETAINED')
@@ -208,7 +215,9 @@ class Connector:
     def repair(self,progress=lambda *a:None):
         m=self.state()
         target=m['current'] or self.available
-        if target and m['game'] and not compatible(target,game_patch(Path(m['game']))):target=self.available
+        if target and m['game'] and not compatible(target,game_patch(Path(m['game']))):
+            if self.available is None:self.check()
+            target=self.available
         return self.install(target,progress)
     def rollback(self,progress=lambda *a:None):
         m=self.state();need(m['previous'] is not None,'No previous verified Connector')
@@ -233,13 +242,14 @@ class Connector:
                 if x:
                     try:p=self.payload(x);validate_mod(read_limited(p,LIMIT),x);p.unlink()
                     except Exception:pass
-            self.last=None;self.retired.clear();self.mod_stamp=None;self.process_cache=(0,None)
+            self.last=None;self.retired.clear();self.mod_stamp=None;self.process_cache=(0,None);self.last_heartbeat=None
             try:checked_path(self.folder,'connector.json').unlink(missing_ok=True)
             except OSError:self.log.warning('CONNECTOR_OLD_SNAPSHOT_RETAINED')
             self.log.info('CONNECTOR_UNINSTALLED')
             return self.poll()
     def report(self,state,**kw):
-        result={'state':state,'game':None,'patch':None,'installed':None,'available':self.available['version'] if self.available else None,'account':None,'tank':None,'heartbeat':None,'previous':False}|kw
+        if kw.get('heartbeat') is not None:self.last_heartbeat=kw['heartbeat']
+        result={'state':state,'game':None,'patch':None,'installed':None,'available':self.available['version'] if self.available else None,'account':None,'tank':None,'heartbeat':self.last_heartbeat,'previous':False}|kw
         self.info=result
         if state!=self.last_state:
             (self.log.warning if state=='Invalid or unavailable Connector data' else self.log.info)('CONNECTOR_STATE %s',state);self.last_state=state

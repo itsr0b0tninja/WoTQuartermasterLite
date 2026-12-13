@@ -251,7 +251,9 @@ class Maintenance:
         self.w.db_update.setText('Install '+description(self.db_offer) if self.db_offer else 'Install update')
         self.w.db_update.setEnabled(bool(self.db_offer) and not self.busy)
     def db_progress(self,n,t):
-        if self.db_events.empty() or n==t:self.db_events.put((n,t))
+        if self.db_events.empty() or n==t:self.db_events.put(('Downloading shared database',n,t))
+    def connector_progress(self,n,t):
+        if self.db_events.empty() or n==t:self.db_events.put(('Downloading Connector Lite',n,t))
     def db_job(self,label,job):
         def execute():
             try:return True,job()
@@ -303,7 +305,7 @@ class Maintenance:
         self.thread.start(); self.poller.start(); return True
     def poll(self):
         while not self.db_events.empty():
-            try:n,t=self.db_events.get_nowait();self.w.module_status('Downloading shared database',n,t)
+            try:label,n,t=self.db_events.get_nowait();self.w.module_status(label,n,t)
             except queue.Empty:break
         try: ok,value,done=self.events.get_nowait()
         except queue.Empty: return

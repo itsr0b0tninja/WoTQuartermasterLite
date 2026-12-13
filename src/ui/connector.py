@@ -54,8 +54,13 @@ class ConnectorController:
         lines+=['Account: '+(i.get('account') or '—'),'Selected tank: '+((i['tank']['name']+' ('+str(i['tank']['tank_id'])+')') if i.get('tank') else '—'),
                 'Last successful communication: '+(datetime.fromtimestamp(i['heartbeat']).strftime('%d/%m/%Y %H:%M:%S') if i.get('heartbeat') else '—')]
         w.connector_details.setText('\n'.join(lines))
-        w.connector_header.setText('Connector: '+('connected' if status=='Connected' else 'not installed' if not installed else 'waiting'))
-        w.connector_indicator.setText('Connector: '+('update available' if upgrade else 'connected' if status=='Connected' else 'not installed' if not installed else 'waiting'))
+        short=('connected' if status=='Connected' else 'not installed' if not installed else
+               'game closed' if status=='Game not running' else 'repair needed' if 'repair required' in status else
+               'game updated' if 'Game updated' in status else 'connection lost' if 'Disconnected' in status else
+               'error' if status in ('Invalid or unavailable Connector data','Game collection failed') else
+               'outside garage' if status=='Outside garage' else 'waiting')
+        w.connector_header.setText('Connector: '+short)
+        w.connector_indicator.setText('Connector: '+('update available' if upgrade else short))
         w.account_status.setText('Account\n'+('Connected' if i.get('account') else 'Not connected'))
         idle=not self.m.busy and not self.m.updates.busy and not self.m.updates.health
         w.connector_install.setEnabled(idle and bool(game))
@@ -92,18 +97,18 @@ class ConnectorController:
                 try:self.core.check()
                 except Exception:
                     if self.core.state()['current'] is None:raise
-            return self.core.install(progress=self.m.db_progress)
+            return self.core.install(progress=self.m.connector_progress)
         self.op('Installing Connector Lite',job)
     def verify(self):self.op('Verifying Connector Lite',self.core.verify)
     def repair(self):
         if self.m.confirm('Repair Connector Lite','Close World of Tanks. Verify or replace only Lite-owned files?'):
-            self.op('Repairing Connector Lite',lambda:self.core.repair(self.m.db_progress))
+            self.op('Repairing Connector Lite',lambda:self.core.repair(self.m.connector_progress))
     def remove(self):
         if self.m.confirm('Uninstall Connector Lite','Close World of Tanks. Remove only the Lite Connector and its configuration? Full and Master Collector will remain untouched.'):
             self.op('Removing Connector Lite',self.core.uninstall)
     def previous(self):
         if self.m.confirm('Restore previous Connector','Close World of Tanks. Restore the previous verified compatible Lite Connector?'):
-            self.op('Restoring Connector Lite',lambda:self.core.rollback(self.m.db_progress))
+            self.op('Restoring Connector Lite',lambda:self.core.rollback(self.m.connector_progress))
 
 def compiled_connector_smoke(w,fixture):
     """Explicit CI-only disposable game folder and exact compiled wotmod."""

@@ -68,6 +68,11 @@ class Tests(unittest.TestCase):
         self.assertIn('Game updated',self.c.poll()['state'])
         with self.assertRaises(ValueError):self.c.install()
         self.others()
+    def test_duplicate_lite_mod_guard(self):
+        other=self.mods/'another-lite.wotmod'
+        with zipfile.ZipFile(other,'w') as z:z.writestr(MEMBER,b'old')
+        with self.assertRaisesRegex(ValueError,'Another copy'):self.c.install()
+        self.assertFalse((self.mods/MOD).exists());self.others()
     def test_destination_repair_and_invalid_input(self):
         self.c.install()
         (self.mods/INI).write_bytes(config_bytes(self.base/'moved','eu',self.c.owner))
