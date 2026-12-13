@@ -14,25 +14,48 @@ from core.modules import compatible,parse_json,read_limited,loadable,order,versi
 from core.maintenance import (backup_due,create_backup,inspect_backup,backup_path,stage_restore,
     restore_marker,storage,clear_cache,clear_redundant,recent_logs,export_logs,summary)
 from core.updater import can_install,prepare_previous,start_helper,previous_plan,rootpath,pending
+from core.database import Database,description,version as db_version
 
 CATEGORIES_UI=(('appearance','Appearance'),('updates','Updates'),('modules','Modules'),
-    ('diagnostics','Diagnostics'),('logs','Logging'),('storage','Storage'),('recovery','Backup & recovery'))
+    ('database','Database'),('diagnostics','Diagnostics'),('logs','Logging'),('storage','Storage'),('recovery','Backup & recovery'))
 
 class ResponsivePanels(QWidget):
     def __init__(self):
-        super().__init__(); self.grid=QGridLayout(self); self.grid.setContentsMargins(0,0,0,0); self.grid.setSpacing(12); self.grid.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        self.panels=[]; self.columns=0
+        super().__init__(); self.grid=QGridLayout(self); self.grid.setContentsMargins(0,0,0,0); self.grid.setSpacing(12); self.grid.setSizeConstraint(QLayout.SizeConstraint.SetDefaultConstraint)
+        self.panels=[]; self.columns=0; self.pending_layout=False; self.layout_width=None
+        self.installEventFilter(self)
     def add(self,frame):
-        self.panels.append(frame); self.arrange()
+        self.panels.append(frame); frame.installEventFilter(self); self.arrange(); self.reflow_later()
     def arrange(self,width=None):
         columns=2 if (self.width() if width is None else width)>=850 and len(self.panels)>1 else 1
-        if columns==self.columns and self.grid.count()==len(self.panels): return
+        if width is not None: self.layout_width=width
+        if columns==self.columns and self.grid.count()==len(self.panels): self.reflow_later(); return
         while self.grid.count(): self.grid.takeAt(0)
         self.columns=columns
         for i,frame in enumerate(self.panels): self.grid.addWidget(frame,i//columns,i%columns,Qt.AlignmentFlag.AlignTop)
         self.grid.setColumnStretch(0,1); self.grid.setColumnStretch(1,1 if columns==2 else 0)
+        self.reflow_later()
+    def reflow_later(self):
+        if not self.pending_layout:
+            self.pending_layout=True; QTimer.singleShot(0,self.reflow)
+    def reflow(self):
+        self.pending_layout=False
+        width=max(1,self.layout_width or self.width())
+        rows={}
+        for i,frame in enumerate(self.panels):
+            layout=frame.layout(); layout.invalidate()
+            avail=max(1,(width-(self.columns-1)*self.grid.spacing())//max(1,self.columns))
+            h=max(layout.minimumSize().height(),layout.totalHeightForWidth(avail),layout.sizeHint().height())
+            if frame.minimumHeight()!=h: frame.setMinimumHeight(h)
+            rows[i//max(1,self.columns)]=max(rows.get(i//max(1,self.columns),0),h)
+        total=sum(rows.values())+max(0,len(rows)-1)*self.grid.spacing()
+        if self.minimumHeight()!=total:self.setMinimumHeight(total)
+        self.updateGeometry()
     def eventFilter(self,obj,event):
-        if event.type()==QEvent.Type.Resize: self.arrange(event.size().width())
+        if event.type()==QEvent.Type.Resize:
+            if obj not in self.panels and obj is not self: self.arrange(event.size().width())
+            else:self.reflow_later()
+        elif event.type() in (QEvent.Type.LayoutRequest,QEvent.Type.Show): self.reflow_later()
         return super().eventFilter(obj,event)
 
 def make_settings(w,label,panel):
@@ -55,7 +78,7 @@ def make_settings(w,label,panel):
         if getattr(w,'maintenance',None): w.maintenance.opened()
     w.select_settings=select
     def section(title,key):
-        frame,b=panel(title); frame.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        frame,b=panel(title); frame.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Minimum)
         w.settings_pages[key][1].add(frame); w.setting_sections.setdefault(key,b); return b
     def button(b,name,text):
         v=QPushButton(text); v.setObjectName(name); v.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed)
@@ -105,6 +128,12 @@ def make_settings(w,label,panel):
     b=section('Module maintenance','modules')
     w.module_select=QComboBox(); b.addWidget(w.module_select)
     actions(b,[('verify_module','Verify selected'),('repair_module','Repair selected'),('verify_all','Verify all'),('repair_all','Repair affected')],True)
+    b=section('Shared game database','database')
+    w.database_details=label('Database not yet checked','muted'); b.addWidget(w.database_details)
+    w.database_notice=label('Lite downloads the same verified database as Full. It does not scan game files.','muted'); b.addWidget(w.database_notice)
+    b=section('Database maintenance','database')
+    actions(b,[('db_check','Check for updates'),('db_update','Install update'),('db_verify','Verify database'),('db_repair','Repair database'),('db_rollback','Restore previous')],True)
+    b.addWidget(label('Keep the current and one previous verified package. No restart required for database updates.','muted'))
     b=section('System information','diagnostics')
     w.diagnostic_details=label('Refresh diagnostics to measure this installation','muted'); b.addWidget(w.diagnostic_details)
     actions(b,[('refresh_diag','Refresh'),('copy_diag','Copy diagnostics')],True)
@@ -187,6 +216,10 @@ class Maintenance:
         self.poller=QTimer(w); self.poller.setInterval(100); self.poller.timeout.connect(self.poll)
         self.schedule=QTimer(w); self.schedule.setInterval(60000); self.schedule.timeout.connect(self.tick)
         self.opened_once=False; self.smoke=smoke
+        self.database=Database(self.root); w.database=self.database
+        self.db_next=0;self.db_events=queue.Queue();self.db_offer=None
+        for n,fn in [('db_check',lambda:self.check_db(True)),('db_update',self.install_db),('db_verify',self.verify_db),('db_repair',self.repair_db),('db_rollback',self.rollback_db)]:getattr(w,n).clicked.connect(fn)
+        self.render_db()
         for name,fn in [('verify_module',lambda:self.verify(False)),('verify_all',lambda:self.verify(True)),('repair_module',lambda:self.repair(False)),('repair_all',lambda:self.repair(True)),
             ('view_logs',self.view_logs),('open_logs',lambda:os.startfile(self.root/'logs')),('copy_diag',self.copy_diag),('refresh_diag',lambda:self.diagnostics(False)),('export_logs',self.export),('clear_logs',self.clear_logs),
             ('open_root',lambda:os.startfile(self.root)),('refresh_storage',self.refresh),('clean_cache',lambda:self.clean(False)),('clean_updates',lambda:self.clean(True)),
@@ -197,8 +230,45 @@ class Maintenance:
     def start_schedule(self):
         self.smoke=False; self.schedule.start(); QTimer.singleShot(500,self.tick)
     def tick(self):
-        if self.busy or self.updates.busy or self.updates.staged or self.updates.health or restore_marker(self.root).exists(): return
-        if time.time()>=self.next_backup: self.backup(False)
+        if self.busy or self.updates.busy or self.updates.health or restore_marker(self.root).exists(): return
+        if time.time()>=self.db_next and (self.db_next==0 or self.w.settings.values['auto_updates']=='yes'):
+            if self.check_db(False):return
+        if not self.updates.staged and time.time()>=self.next_backup:self.backup(False)
+    def render_db(self):
+        self.w.database_details.setText(self.database.status())
+        self.w.db_update.setText('Install '+description(self.db_offer) if self.db_offer else 'Install update')
+        self.w.db_update.setEnabled(bool(self.db_offer) and not self.busy)
+    def db_progress(self,n,t):
+        if self.db_events.empty() or n==t:self.db_events.put((n,t))
+    def db_job(self,label,job):
+        def execute():
+            try:return True,job()
+            except Exception:
+                self.store.log.exception('DATABASE_OPERATION_FAILED')
+                return False,None
+        def done(result):
+            ok,_=result;d=self.database
+            self.db_offer=d.remote if d.active and d.remote and db_version(d.remote)>db_version(d.active) else None
+            self.render_db()
+            self.w.module_status(d.note if ok else 'Database operation failed — previous verified data retained where available')
+            if ok:self.store.log.info('DATABASE_STATUS %s',d.note)
+        return self.start(label,execute,done,True)
+    def check_db(self,manual):
+        if not manual and self.smoke:return False
+        self.db_next=time.time()+int(self.w.settings.values['update_interval'])*3600
+        auto=self.w.settings.values['download_mode']=='auto'
+        return self.db_job('Checking shared database',lambda:self.database.check(self.db_progress,auto))
+    def install_db(self):
+        if not self.db_offer:return
+        target=self.db_offer
+        if not self.confirm('Database update','Download and install '+description(target)+'? Current verified data will be retained for recovery.'):return
+        self.db_job('Downloading shared database',lambda:self.database.install(target,self.db_progress))
+    def verify_db(self):
+        self.db_job('Verifying database sections',self.database.verify_current)
+    def repair_db(self):
+        if self.confirm('Repair database','Re-download the official database if required?'):self.db_job('Repairing shared database',lambda:self.database.repair(self.db_progress))
+    def rollback_db(self):
+        if self.confirm('Restore previous database','Use the previous verified database?'):self.db_job('Restoring previous database',self.database.rollback)
     def start(self,label,job,done=None,allow_staged=False):
         if self.busy or self.updates.busy or self.updates.health or (self.updates.staged and not allow_staged):
             self.w.module_status('Maintenance unavailable during another operation'); return False
@@ -215,6 +285,9 @@ class Maintenance:
         self.thread=threading.Thread(target=work,daemon=True,name='Lite maintenance')
         self.thread.start(); self.poller.start(); return True
     def poll(self):
+        while not self.db_events.empty():
+            try:n,t=self.db_events.get_nowait();self.w.module_status('Downloading shared database',n,t)
+            except queue.Empty:break
         try: ok,value,done=self.events.get_nowait()
         except queue.Empty: return
         self.thread.join(); self.thread=None; self.busy=False; self.poller.stop()
@@ -227,7 +300,7 @@ class Maintenance:
         else:
             self.w.module_status('Maintenance complete')
             if done: done(value)
-        self.refresh_modules()
+        self.refresh_modules();self.render_db()
     def close(self):
         self.schedule.stop(); self.poller.stop()
         if self.thread: self.thread.join(timeout=8)
@@ -235,6 +308,7 @@ class Maintenance:
         self.refresh_modules()
         if self.updates.busy or self.busy or self.updates.health or self.smoke: return
         key=self.w.settings_category
+        if key=='database':self.render_db()
         if key=='diagnostics': QTimer.singleShot(0,lambda:self.diagnostics(False) if self.w.settings_category=='diagnostics' else None)
         elif key in ('storage','recovery'): QTimer.singleShot(0,self.refresh)
     def entries(self):
@@ -305,7 +379,7 @@ class Maintenance:
         def done(text):
             self.show_diagnostics(text)
             if copy: QApplication.clipboard().setText(text); self.w.module_status('Diagnostic summary copied')
-        self.start('Preparing diagnostics',lambda:summary(self.root,loaded,failed,status)+'\n'+metrics(),done,True)
+        self.start('Preparing diagnostics',lambda:summary(self.root,loaded,failed,status,self.database.status())+'\n'+metrics(),done,True)
     def export(self):
         path,_=QFileDialog.getSaveFileName(self.w,'Export sanitized logs','quartermaster-logs.txt','Text files (*.txt)')
         if not path: return
@@ -326,7 +400,7 @@ class Maintenance:
         def job():
             try: meta,_=inspect_backup(backup_path(self.root))
             except Exception: meta=None
-            return storage(self.root),meta,summary(self.root,loaded,failed,status)+'\n'+metrics()
+            return storage(self.root),meta,summary(self.root,loaded,failed,status,self.database.status())+'\n'+metrics()
         def done(result):
             sizes,meta,diag=result; self.show_diagnostics(diag)
             self.w.storage_details.setText(f"Total: {sum(sizes.values())/1024**2:.2f} MiB\n"+'\n'.join(f'{k}: {v/1024**2:.2f} MiB' for k,v in sizes.items()))
@@ -430,3 +504,20 @@ def compiled_maintenance_smoke(w,store,runtime,updates,mode):
     out=root/'cache'/'smoke-log.txt'; export_logs(root,out); assert 'MAINTENANCE_NORMAL_TEST' in out.read_text(encoding='utf-8')
     out.unlink()
     assert 'Application RAM:' in metrics()
+
+def compiled_database_smoke(w):
+    # Actual official r2 downloaded by the CI harness; normal transport must
+    # independently check the published manifest and install its bytes.
+    d=w.maintenance.database
+    d.check()
+    assert d.active and d.active['game_version']=='2.4.2.1' and d.active['revision']==2
+    assert d.active['sha256']=='f470e8bcbb4e9f508df512c343f79f851ceaf1952ab94318d5ce6d8f41c901c1'
+    with d.read() as p:
+        import json
+        doc=json.loads(p.native_records('vehicles','5953')[0][5])
+        assert doc['base_buy']['credits']==41000 and 'base_sell' not in doc
+        assert p.reference('progression.design.a')
+    w.navigate('App Settings');w.select_settings('database');w.maintenance.render_db()
+    QApplication.processEvents()
+    assert '2.4.2.1 r2' in w.database_details.text() and w.db_check.isVisible()
+    assert d.load()==d.active

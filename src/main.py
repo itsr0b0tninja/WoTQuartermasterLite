@@ -42,9 +42,11 @@ def main(argv=None):
     parser.add_argument('--expect-module',choices=('yes','no'))
     parser.add_argument('--update-smoke',choices=('stage','now'))
     parser.add_argument('--maintenance-smoke',choices=('exercise','rollback','rollback-normal'))
+    parser.add_argument('--database-smoke',action='store_true')
     parser.add_argument('--update-helper')
     parser.add_argument('--update-health')
     args=parser.parse_args(argv)
+    if args.database_smoke and not (args.smoke_test and args.root and not args.update_health and not args.update_helper and not args.update_smoke):return 2
     if args.maintenance_smoke and not (args.smoke_test and args.root and args.module_smoke_base and args.expect_module=='yes' and not args.update_smoke): return 2
     if args.update_helper:
         if not args.root or args.update_health or args.smoke_test or args.hold_test or args.module_smoke_base or args.update_smoke:
@@ -131,6 +133,15 @@ def main(argv=None):
                 nonlocal stage_started
                 if updates and updates.busy and time.monotonic()<deadline:
                     QTimer.singleShot(50,smoke); return
+                if args.database_smoke:
+                    try:
+                        from ui.preferences import compiled_database_smoke
+                        compiled_database_smoke(window)
+                        log.info('DATABASE_SMOKE_READY')
+                    except Exception:
+                        log.exception('DATABASE_SMOKE_FAILED');failure.append(True)
+                    finally:window.close()
+                    return
                 if args.maintenance_smoke:
                     try:
                         assert updates and updates.done and not updates.busy and runtime and 'dummy' in runtime.loaded

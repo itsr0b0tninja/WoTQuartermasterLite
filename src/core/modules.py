@@ -565,6 +565,9 @@ class Context:
         self.functions[name]=fn
     def service(self,name,*args,module=None,**kwargs):
         return self.runtime.call(module or self.module_id,name,*args,**kwargs)
+    def database(self):
+        """Context-managed read-only shared database snapshot; unavailable until verified."""
+        return self.runtime.window.database.read()
     def preferences(self):
         return self.runtime.store.pref(self.module_id)
     def set_preference(self,key,value):

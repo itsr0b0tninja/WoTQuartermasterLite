@@ -51,6 +51,18 @@ class WindowTests(unittest.TestCase):
                 self.assertTrue(w.copy_diag.isVisible())
                 self.assertTrue(w.refresh_diag.isVisible())
                 self.assertFalse(w.log_view.isVisible())
+                # Exercise long asynchronous data and real geometry, not visibility flags alone.
+                for width in (1450,1000):
+                    w.resize(width,700)
+                    for key,labels in [('diagnostics',(w.diagnostic_details,w.diagnostic_errors)),('storage',(w.storage_details,))]:
+                        w.select_settings(key)
+                        for item in labels:item.setText(('Long diagnostic line with detailed information '*3+'\n')*18)
+                        for _ in range(6):self.app.processEvents()
+                        for item in labels:
+                            self.assertGreaterEqual(item.height(),item.heightForWidth(item.width())-2)
+                            self.assertTrue(item.parentWidget().rect().contains(item.geometry()))
+                        scroll=w.settings_pages[key][0]
+                        self.assertGreater(scroll.verticalScrollBar().maximum(),0)
                 w.select_settings('appearance')
                 control=w.controls['advisor_side']; control.setCurrentIndex(control.findData('right'))
                 self.assertEqual(Settings(root).values['advisor_side'],'right')
