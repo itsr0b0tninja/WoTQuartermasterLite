@@ -152,7 +152,7 @@ SECRET=re.compile(r"""(?i)\b(password|passwd|access[_ -]?token|refresh[_ -]?toke
 PATH=re.compile(r"""(?i)(?:[a-z]:[\\/]|\\\\|/(?:home|Users|mnt|tmp|opt|var|private)/)[^\n\r"'<>|]+""")
 URL=re.compile(r'https?://[^\s<>"\']+')
 EMAIL=re.compile(r'\b[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}\b')
-IMPORTANT=re.compile(r'^(STARTUP|SHUTDOWN|SMOKE_|UPDATE_|MODULE_INSTALLED|MODULE_LOADED|MODULE_SMOKE_|BACKUP_|RESTORE_|REPAIR_|SETTINGS_|DATABASE_|CONNECTOR_INSTALL_COMPLETE|CONNECTOR_UNINSTALLED|CONNECTOR_DESTINATION_REPAIRED)')
+IMPORTANT=re.compile(r'^(STARTUP|SHUTDOWN|SMOKE_|UPDATE_|MODULE_INSTALLED|MODULE_LOADED|MODULE_SMOKE_|BACKUP_|RESTORE_|REPAIR_|SETTINGS_|DATABASE_|CONNECTOR_INSTALL_COMPLETE|CONNECTOR_UNINSTALLED|CONNECTOR_DESTINATION_REPAIRED|CONNECTOR_SMOKE_)')
 def clean(value):
     s=SECRET.sub(lambda m:m.group(1)+'=[redacted]',str(value))
     s=URL.sub('[URL redacted]',s)
