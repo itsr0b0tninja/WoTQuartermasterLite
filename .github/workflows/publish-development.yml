@@ -42,6 +42,7 @@ jobs:
           assert r['path']=='.github/workflows/windows-build.yml'
           with open(os.environ['GITHUB_ENV'],'a') as f: f.write('TESTED_SHA='+r['head_sha']+'\n')
           PY
+          TESTED_SHA="$(python -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/test-run.json"))["head_sha"])')"
           git fetch origin main
           if [ "$BOOTSTRAP" = true ]; then
             test "$TESTED_SHA" = 'dc33554879b623f646556e223dbfbadf7a650250'
