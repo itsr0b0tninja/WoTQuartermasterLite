@@ -83,7 +83,7 @@ class Tests(unittest.TestCase):
             self.assertIsNone(self.c.poll(self.snapshot(5,status='outside_garage',account=None,selected_tank=None,username='Stale'))['username'])
         self.c.uninstall()
         old=self.make('0.1.1');self.c.set_available(old);self.c.install()
-        r=self.c.poll(self.snapshot());self.assertEqual(r['state'],'Connected');self.assertEqual(r['account'],'a'*24');self.assertIsNone(r['username'])
+        r=self.c.poll(self.snapshot());self.assertEqual(r['state'],'Connected');self.assertEqual(r['account'],'a'*24);self.assertIsNone(r['username'])
         self.c.uninstall();self.others()
     def test_duplicate_lite_mod_guard(self):
         other=self.mods/'another-lite.wotmod'

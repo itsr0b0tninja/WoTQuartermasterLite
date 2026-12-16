@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     # Connector-only changes use connector-release.yml; workflow-only edits can be dispatched manually.
-    paths: ['src/**', 'assets/**', 'tests/**', '!tests/test_connector.py', 'module-src/**', 'tools/**', '!tools/connector_manifest.py', 'requirements.txt', 'version_info.txt']
+    paths: ['.github/workflows/windows-build.yml', 'src/**', 'assets/**', 'tests/**', 'module-src/**', 'tools/**', '!tools/connector_manifest.py', 'requirements.txt', 'version_info.txt']
   workflow_dispatch:
 permissions:
   contents: read
