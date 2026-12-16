@@ -10,7 +10,26 @@ concurrency:
   group: lite-development-publication
   cancel-in-progress: false
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      independent: ${{ steps.route.outputs.independent }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: route
+        run: |
+          python - <<'PY'
+          import pathlib,json,re,os
+          live=json.loads(pathlib.Path('components.json').read_text())
+          source=re.search(r"^VERSION = '([^']+)'",pathlib.Path('src/core/foundation.py').read_text(),re.M).group(1)
+          connector=json.loads(pathlib.Path('connector-lite/component.json').read_text())
+          v=lambda x:tuple(map(int,x.split('.')))
+          independent=(source==live['app']['version'] and v(connector['min_app_version'])<=v(source) and v(connector['version'])>v(live['connector']['version']))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('independent='+str(independent).lower()+'\n')
+          PY
   package:
+    needs: gate
+    if: needs.gate.outputs.independent == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -10,7 +10,7 @@ try: import ConfigParser as configparser
 except ImportError: import configparser
 try: text_type=unicode
 except NameError: text_type=str
-VERSION='0.1.1'
+VERSION='0.1.2'
 INTERVAL=5.0
 
 def log(message):
@@ -99,6 +99,16 @@ def account_key(player):
     if dbid<=0:raise ValueError('No valid account')
     return hashlib.sha256(('wot-local:'+str(dbid)).encode('ascii')).hexdigest()[:24]
 
+def account_name(player):
+    # The live PlayerAccount nickname; never substitute the internal account ID.
+    try:
+        name=player.name
+        if isinstance(name,bytes):name=name.decode('utf-8')
+        if not isinstance(name,text_type) or not 0<len(name)<=64 or not name.strip():return None
+        if any(ord(c)<32 or 127<=ord(c)<=159 for c in name):return None
+        return name
+    except Exception:return None
+
 def selected_tank(current):
     if not current.isPresent():return None
     veh=current.item
@@ -112,12 +122,12 @@ class Connector(object):
     def __init__(self):
         self.active=False;self.callback=None;self.cfg=None
         self.session=None;self.revision=0
-    def publish(self,status,account=None,tank=None,error=None):
+    def publish(self,status,account=None,tank=None,error=None,username=None):
         dest,region,token,version=self.cfg
         self.revision+=1
         atomic_write(os.path.join(dest,'connector.json'),dict(schema=1,connector_version=VERSION,installation=token,
             region=region,game_version=version,session=self.session,revision=self.revision,heartbeat_at=time.time(),
-            status=status,account=account,selected_tank=tank,error=error))
+            status=status,account=account,username=username,selected_tank=tank,error=error))
     def tick(self):
         self.callback=None
         if not self.active:return
@@ -130,9 +140,9 @@ class Connector(object):
                 cache=dependency.instance(IItemsCache)
                 if cache is None or cache.waitForSync or not cache.isSynced():self.publish('waiting_for_sync')
                 else:
-                    key=account_key(BigWorld.player())
-                    try:self.publish('garage',key,selected_tank(g_currentVehicle))
-                    except Exception as exc:self.publish('garage',key,None,type(exc).__name__)
+                    player=BigWorld.player();key=account_key(player);username=account_name(player)
+                    try:self.publish('garage',key,selected_tank(g_currentVehicle),username=username)
+                    except Exception as exc:self.publish('garage',key,None,type(exc).__name__,username=username)
         except Exception as exc:
             try:self.publish('error',error=type(exc).__name__)
             except Exception:pass

@@ -35,6 +35,8 @@ class Tests(unittest.TestCase):
     def snapshot(self,rev=1,sid='b'*32,**kw):
         now=time.time()
         s=dict(schema=1,connector_version=self.c.state()['current']['version'],installation=self.c.owner,region='eu',game_version='2.4.2.1',session=sid,revision=rev,heartbeat_at=now,status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)|kw
+        if tuple(map(int,s['connector_version'].split('.')))>=(0,1,2):s['username']='Test_Player' if s['status']=='garage' else None
+        s.update(kw)
         (self.c.folder/'connector.json').write_text(json.dumps(s))
         return now
     def others(self):
@@ -45,7 +47,8 @@ class Tests(unittest.TestCase):
         self.assertFalse((self.mods/MOD).exists())
         self.is_closed=True;self.c.install();self.c.verify();self.assertEqual(self.t.downloads,1)
         self.assertEqual((self.mods/INI).read_bytes(),config_bytes(self.c.folder,'eu',self.c.owner));self.others()
-        self.assertEqual(self.c.poll(self.snapshot())['tank']['name'],'AMX 38')
+        first=self.c.poll(self.snapshot());self.assertEqual(first['tank']['name'],'AMX 38')
+        if tuple(map(int,self.real_version.split('.')))>=(0,1,2):self.assertEqual(first['username'],'Test_Player');self.assertEqual(first['account'],'a'*24)
         self.assertEqual(self.c.poll(self.snapshot(2,selected_tank={'tank_id':99,'name':'Other'}))['tank']['tank_id'],99)
         self.assertEqual(self.c.poll(self.snapshot(3,status='outside_garage',account=None,selected_tank=None))['state'],'Outside garage')
         self.assertEqual(self.c.poll(self.snapshot(1,sid='c'*32))['state'],'Connected')
@@ -69,6 +72,19 @@ class Tests(unittest.TestCase):
         self.assertIn('Game updated',self.c.poll()['state'])
         with self.assertRaises(ValueError):self.c.install()
         self.others()
+    def test_username_and_legacy_compatibility(self):
+        self.c.install()
+        if tuple(map(int,self.real_version.split('.')))>=(0,1,2):
+            self.assertEqual(self.c.poll(self.snapshot())['username'],'Test_Player')
+            renamed=self.c.poll(self.snapshot(2,username='Renamed_Player'))
+            self.assertEqual(renamed['username'],'Renamed_Player');self.assertEqual(renamed['account'],'a'*24)
+            self.assertEqual(self.c.poll(self.snapshot(3,username=None))['state'],'Connected')
+            self.assertIsNone(self.c.poll(self.snapshot(4,username='bad\nname'))['account'])
+            self.assertIsNone(self.c.poll(self.snapshot(5,status='outside_garage',account=None,selected_tank=None,username='Stale'))['username'])
+        self.c.uninstall()
+        old=self.make('0.1.1');self.c.set_available(old);self.c.install()
+        r=self.c.poll(self.snapshot());self.assertEqual(r['state'],'Connected');self.assertEqual(r['account'],'a'*24');self.assertIsNone(r['username'])
+        self.c.uninstall();self.others()
     def test_duplicate_lite_mod_guard(self):
         other=self.mods/'another-lite.wotmod'
         with zipfile.ZipFile(other,'w') as z:z.writestr(MEMBER,b'old')

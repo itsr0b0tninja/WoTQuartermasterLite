@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: lite-021
+  group: lite-022
   cancel-in-progress: false
 jobs:
   connector:
@@ -20,6 +20,9 @@ jobs:
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python test_connector.py
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python build.py
+          for p in connector-lite/*.wotmod; do
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python test_connector.py "$(basename "$p")"
+          done
           mkdir connector-dist
           cp connector-lite/*.wotmod connector-dist/
           python tools/connector_manifest.py connector-dist
@@ -68,7 +71,7 @@ jobs:
           Copy-Item dist/WoTQuartermasterLite.exe $root
           $exe = Join-Path $root 'WoTQuartermasterLite.exe'
           $v = (Get-Item $exe).VersionInfo
-          if ($v.ProductVersion -ne '0.2.1' -or $v.FileVersion -ne '0.2.1.0' -or $v.ProductName -ne 'WoTQuartermasterLite') { throw 'Version metadata mismatch' }
+          if ($v.ProductVersion -ne '0.2.2' -or $v.FileVersion -ne '0.2.2.0' -or $v.ProductName -ne 'WoTQuartermasterLite') { throw 'Version metadata mismatch' }
           function Run-Smoke([int]$expected=0) {
             $p=Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
             if (!$p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Smoke timeout' }
@@ -116,20 +119,20 @@ jobs:
         run: python tools/build_update_fixture.py
       - name: Test compiled updater installation, startup, rollback and recovery
         run: python tools/smoke_updates.py
-      - name: Verify upgrade and recovery using published v0.2.0 and exact v0.2.1 payload
+      - name: Verify upgrade and recovery using published v0.2.1 and exact v0.2.2 payload
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
-          gh release download v0.2.0 --repo itsr0b0tninja/WoTQuartermasterLite --dir accepted --pattern 'WoTQuartermasterLite.exe'
+          gh release download v0.2.1 --repo itsr0b0tninja/WoTQuartermasterLite --dir accepted --pattern 'WoTQuartermasterLite.exe'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release download v0.1.03 --repo itsr0b0tninja/WoTQuartermasterLite --dir accepted --pattern 'dummy-0.1.1.qmodule'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/smoke_release_021.py
+          python tools/smoke_release_022.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: lite-windows-v0.2.1
-          path: release-021/*
+          name: lite-windows-v0.2.2
+          path: release-022/*
           if-no-files-found: error

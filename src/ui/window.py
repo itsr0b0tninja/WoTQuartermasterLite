@@ -74,7 +74,7 @@ class Window(QMainWindow):
         self.buttons = {}; self.group = QButtonGroup(self); self.group.setExclusive(True)
         for n in ('Program Settings','App Settings'):
             h.addWidget(self.nav_button(n))
-        self.account_status=label('Account\nNot connected','muted');h.addWidget(self.account_status); l.addWidget(header)
+        self.account_status=label('Account\nNot connected','muted');self.account_status.setTextFormat(Qt.TextFormat.PlainText);h.addWidget(self.account_status); l.addWidget(header)
         nav = QFrame(); nav.setObjectName('navigation'); row=QHBoxLayout(nav); row.setContentsMargins(12,6,12,6)
         for n in list(PAGES)[:-2]: row.addWidget(self.nav_button(n))
         self.nav_layout=row; self.module_factories={}

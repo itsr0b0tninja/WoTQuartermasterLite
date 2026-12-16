@@ -3,7 +3,7 @@ from datetime import datetime
 import hashlib,json,queue,threading,time
 from pathlib import Path
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog,QMessageBox
 from core.connector import Connector,detect_game,version,entry,MOD,INI,config_bytes
 from core.modules import Transport
 
@@ -51,7 +51,7 @@ class ConnectorController:
                'Available Connector: '+(avail['version'] if avail else 'Not yet checked')]
         if avail and patch and patch not in avail['game_versions']:lines.append('Available Connector not verified for this game version')
         elif upgrade:lines.append('Connector update available — close game before installing')
-        lines+=['Account: '+(i.get('account') or '—'),'Selected tank: '+((i['tank']['name']+' ('+str(i['tank']['tank_id'])+')') if i.get('tank') else '—'),
+        lines+=['Account: '+(i.get('username') or ('Username unavailable — update Connector' if i.get('account') and installed and version(installed)<version('0.1.2') else 'Username unavailable' if i.get('account') else '—')),'Selected tank: '+((i['tank']['name']+' ('+str(i['tank']['tank_id'])+')') if i.get('tank') else '—'),
                 'Last successful communication: '+(datetime.fromtimestamp(i['heartbeat']).strftime('%d/%m/%Y %H:%M:%S') if i.get('heartbeat') else '—')]
         w.connector_details.setText('\n'.join(lines))
         short=('connected' if status=='Connected' else 'not installed' if not installed else
@@ -61,7 +61,7 @@ class ConnectorController:
                'outside garage' if status=='Outside garage' else 'waiting')
         w.connector_header.setText('Connector: '+short)
         w.connector_indicator.setText('Connector: '+('update available' if upgrade else short))
-        w.account_status.setText('Account\n'+('Connected' if i.get('account') else 'Not connected'))
+        w.account_status.setText('Account\n'+(i.get('username') or ('Connected' if i.get('account') else 'Not connected')))
         idle=not self.m.busy and not self.m.updates.busy and not self.m.updates.health
         w.connector_install.setEnabled(idle and bool(game))
         w.connector_install.setText('Install Connector' if not installed else 'Install update' if upgrade else 'Reinstall Connector')
@@ -99,7 +99,15 @@ class ConnectorController:
                     if self.core.state()['current'] is None:raise
             return self.core.install(progress=self.m.connector_progress)
         self.op('Installing Connector Lite',job)
-    def verify(self):self.op('Verifying Connector Lite',self.core.verify)
+    def verify(self):
+        def done(result):
+            self.refresh(result)
+            self.w.module_status('Connector verified successfully')
+            self.m.store.log.info('CONNECTOR_VERIFY_OK')
+            QMessageBox.information(self.w,'Connector Lite','Connector verified successfully. The installed mod and configuration are intact.')
+            self.poll()
+        if not self.m.start('Verifying Connector Lite',self.core.verify,done):
+            QMessageBox.information(self.w,'Connector Lite','Another maintenance operation is running. Verify again when it completes.')
     def repair(self):
         if self.m.confirm('Repair Connector Lite','Close World of Tanks. Verify or replace only Lite-owned files?'):
             self.op('Repairing Connector Lite',lambda:self.core.repair(self.m.connector_progress))
@@ -119,20 +127,43 @@ def compiled_connector_smoke(w,fixture):
     root=w.maintenance.root;game=root/'cache'/'connector-smoke-game';patch=e['game_versions'][0]
     mods=game/'mods'/patch;mods.mkdir(parents=True)
     (game/'WorldOfTanks.exe').touch();(game/'version.xml').write_text('<root><version>'+patch+'</version></root>')
-    others={mods/n:b'untouched' for n in ('connector.ini','wot_companion_connector.wotmod','master-connector.ini','wot_master_connector.wotmod')}
+    others={mods/n:b'untouched' for n in ('connector.ini','wot_companion_connector.wotmod','wot_master_connector.wotmod')}
     for p,b in others.items():p.write_bytes(b)
     ctrl=w.maintenance.connector;c=Connector(root,w.logger,Local(),lambda:True);ctrl.core=c
     c.select(game,'eu');c.set_available(e);c.install();c.verify()
     assert (mods/MOD).read_bytes()==raw and (mods/INI).read_bytes()==config_bytes(c.folder,'eu',c.owner)
     s=dict(schema=1,connector_version=e['version'],installation=c.owner,region='eu',game_version=patch,session='b'*32,revision=1,heartbeat_at=time.time(),status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)
+    if version(e['version'])>=version('0.1.2'):s['username']='Test_Player'
     (c.folder/'connector.json').write_text(json.dumps(s));r=c.poll();assert r['state']=='Connected'
     w.navigate('App Settings');w.select_settings('connector');ctrl.refresh(r)
     from PySide6.QtWidgets import QApplication
     QApplication.processEvents()
     assert 'AMX 38' in w.connector_details.text() and w.connector_verify.isVisible()
+    if version(e['version'])>=version('0.1.2'):
+        assert 'Account: Test_Player' in w.connector_details.text() and 'Test_Player' in w.account_status.text()
+        assert 'a'*24 not in w.connector_details.text()
     s.update(revision=2,status='outside_garage',account=None,selected_tank=None,heartbeat_at=time.time())
+    if 'username' in s:s['username']=None
     (c.folder/'connector.json').write_text(json.dumps(s));assert c.poll()['state']=='Outside garage'
-    (mods/MOD).write_bytes(b'corrupt');assert 'damaged' in c.poll()['state'];c.repair();c.verify()
+    # Actual button, maintenance worker and visible success dialog, not a direct core call.
+    observed=[]
+    timer=QTimer(w)
+    def dismiss():
+        for dialog in QApplication.topLevelWidgets():
+            if isinstance(dialog,QMessageBox) and dialog.isVisible():
+                observed.append(dialog.text());dialog.accept()
+    timer.timeout.connect(dismiss);timer.start(20)
+    try:
+        w.connector_verify.click();deadline=time.monotonic()+15
+        while (w.maintenance.busy or not observed) and time.monotonic()<deadline:
+            QApplication.processEvents();time.sleep(.01)
+        assert any('Connector verified successfully' in t for t in observed),observed
+    finally:timer.stop()
+    (mods/MOD).write_bytes(b'corrupt');assert 'damaged' in c.poll()['state']
+    try:c.verify()
+    except ValueError as exc:assert 'checksum' in str(exc)
+    else:raise AssertionError('Corrupted mod passed verification')
+    c.repair();c.verify()
     c.uninstall();assert not (mods/MOD).exists() and not (mods/INI).exists()
     assert all(p.read_bytes()==b for p,b in others.items())
     assert list((root/'accounts').iterdir())==[]

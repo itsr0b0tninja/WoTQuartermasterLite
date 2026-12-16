@@ -5,7 +5,7 @@ from collections import namedtuple
 bw=types.ModuleType('BigWorld')
 bw.callback=lambda delay,fn:1
 bw.cancelCallback=lambda handle:None
-bw.player=lambda:namedtuple('Player','databaseID')(123)
+bw.player=lambda:namedtuple('Player','databaseID name')(123,u'Test_Player')
 sys.modules['BigWorld']=bw
 helpers=types.ModuleType('helpers')
 helpers.isPlayerAccount=lambda:True
@@ -54,9 +54,14 @@ class Test(unittest.TestCase):
             c.tick();s=json.load(open(p));self.assertEqual(s['status'],'garage')
             self.assertEqual(s['selected_tank']['tank_id'],5953);self.assertEqual(len(s['account']),24)
             self.assertEqual(s['revision'],2);self.assertEqual(s['installation'],token);self.assertEqual(s['connector_version'],m.VERSION)
+            self.assertEqual(s['username'],u'Test_Player');self.assertEqual(s['account'],m.account_key(bw.player()))
+            old_key=s['account'];bw.player=lambda:namedtuple('Player','databaseID name')(123,u'Renamed_Player')
+            c.tick();s=json.load(open(p));self.assertEqual(s['username'],u'Renamed_Player');self.assertEqual(s['account'],old_key)
+            bw.player=lambda:namedtuple('Player','databaseID')(123)
+            c.tick();s=json.load(open(p));self.assertIsNone(s['username']);self.assertEqual(s['status'],'garage');self.assertEqual(s['account'],old_key)
             helpers.isPlayerAccount=lambda:False
             c.tick();s=json.load(open(p));self.assertEqual(s['status'],'outside_garage')
-            self.assertIsNone(s['account']);self.assertIsNone(s['selected_tank'])
+            self.assertIsNone(s['account']);self.assertIsNone(s['username']);self.assertIsNone(s['selected_tank'])
             c.stop();self.assertEqual(json.load(open(p))['status'],'stopped')
             for other in ('connector.ini','wot_master_connector.wotmod'):
                 self.assertEqual(open(os.path.join(mods,other)).read(),'untouched')
