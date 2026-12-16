@@ -7,15 +7,15 @@
     "version": "0.2.1"
   },
   "connector": {
+    "version": "0.1.1",
+    "min_app_version": "0.2.1",
+    "protocol": 1,
     "game_versions": [
       "2.4.2.1"
     ],
-    "min_app_version": "0.2.1",
-    "protocol": 1,
-    "sha256": "464aeac2d5fd5359fd3de6424c174094942f65595c23670eb92367f8bc65b2f5",
-    "size": 4195,
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.1/wot_quartermaster_lite_connector-0.1.0.wotmod",
-    "version": "0.1.0"
+    "size": 8648,
+    "sha256": "877da7c247aec84194d5245c2838e3b7893ab91bce36b416287b575eb346baef",
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/connector-lite-v0.1.1/wot_quartermaster_lite_connector-0.1.1.wotmod"
   },
   "modules": [
     {
