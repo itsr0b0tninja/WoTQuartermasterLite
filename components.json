@@ -1,10 +1,10 @@
 {
   "app": {
-    "description": "Live account profiles, account isolation and resource balances.",
-    "sha256": "09fcc4361fb2f66ef367025f75f30b97ff944f329e40612b23de10c26771b1dc",
-    "size": 51012694,
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.3/WoTQuartermasterLite.exe",
-    "version": "0.2.3"
+    "description": "Offline account management, local adjustments and verified local corrections.",
+    "sha256": "be491776fc72eb0c1b701fe8778cd2ec1325f45d9f73602b0dc0f917dbb0124e",
+    "size": 51030749,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.4/WoTQuartermasterLite.exe",
+    "version": "0.2.4"
   },
   "connector": {
     "game_versions": [
