@@ -1,9 +1,10 @@
 """Local isolated account profiles. No game writes, network, raw IDs or credentials."""
 import copy,math,re,time
 from .modules import checked_path,read_limited,parse_json,save_json
+from .garage import GarageStore,validate_prefs,filters,DEFAULT_FILTERS,num,MAX_TANKS
 KEY=re.compile(r'(eu|na|asia)-[a-f0-9]{24}\Z')
 FIELDS=('credits','gold','bonds','free_xp','premium','premium_expiry')
-LIMIT=65536
+LIMIT=512*1024
 MAX_PROFILES=128
 SAVE_INTERVAL=60
 def require(ok,msg='Invalid account data'):
@@ -37,7 +38,7 @@ def validate_profile(p,key):
     require(timestamp(p['created']) and timestamp(p['last_sync']) and p['created']<=p['last_sync'])
     validate_resources(p['resources'])
     require(isinstance(p['preferences'],dict))
-    validate_manual(p['preferences'].get('manual_resources',{}))
+    validate_manual(p['preferences'].get('manual_resources',{}));validate_prefs(p['preferences'])
     return p
 def validate_index(i):
     require(isinstance(i,dict) and set(i)=={'schema','active','profiles'} and type(i['schema']) is int and i['schema']==1)
@@ -53,7 +54,7 @@ def validate_backup_file(name,raw):
     return validate_profile(obj,key)
 class Accounts:
     def __init__(self,root,log):
-        self.root=root;self.log=log;self.index={'schema':1,'active':None,'profiles':{}}
+        self.root=root;self.log=log;self.garage=GarageStore(root,log);self.index={'schema':1,'active':None,'profiles':{}}
         self.profile=None;self.live=False;self.fresh=set();self.warning='';self.saved_at=0;self.dirty=False;self.last=None;self.connected=False
         try:
             path=self.path('index.json')
@@ -65,6 +66,7 @@ class Accounts:
         except Exception:
             self.warning='Account storage unreadable — restore a verified backup; existing files retained.'
             self.log.warning('ACCOUNT_STORAGE_INVALID')
+        self.garage.activate(self.profile)
     def path(self,name):return checked_path(self.root,'accounts',name)
     def load(self,key):
         require(KEY.fullmatch(key))
@@ -83,7 +85,7 @@ class Accounts:
         try:
             if r.get('state')!='Connected' or not r.get('account'):
                 if self.live and self.profile:self.dirty=True
-                self.live=False;self.fresh=set();self.flush();return False
+                self.live=False;self.fresh=set();self.garage.disconnect();self.flush();return False
             key=str(r.get('region'))+'-'+r['account'];require(KEY.fullmatch(key))
             hb=r['heartbeat'];require(timestamp(hb))
             if self.last is not None and hb<self.last:return False
@@ -121,11 +123,14 @@ class Accounts:
             if hb>=p['last_sync']:p['last_sync']=hb
             if self.dirty or time.monotonic()-self.saved_at>=SAVE_INTERVAL:
                 self.dirty=True;self.flush()
+            self.garage.activate(p)
+            if self.garage.receive(p,r):
+                p['preferences']['garage_saved']=True;self.dirty=True;self.flush()
             if created:self.log.info('ACCOUNT_PROFILE_CREATED')
             elif switch:self.log.info('ACCOUNT_PROFILE_LOADED')
             return created
         except Exception:
-            self.live=False;self.fresh=set();self.warning='Account synchronisation/storage failed — saved data retained where possible.'
+            self.live=False;self.fresh=set();self.garage.disconnect();self.warning='Account synchronisation/storage failed — saved data retained where possible.'
             self.log.warning('ACCOUNT_SYNC_FAILED')
             return False
     def offline(self):
@@ -137,6 +142,7 @@ class Accounts:
         index=copy.deepcopy(self.index);index['active']=key
         validate_index(index);save_json(self.path('index.json'),index)
         self.index=index;self.profile=profile;self.fresh=set();self.dirty=False
+        self.garage.activate(self.profile)
         self.log.info('ACCOUNT_OFFLINE_SELECTED')
     def remove(self,key):
         self.offline();require(key in self.index['profiles'],'Unknown account')
@@ -149,6 +155,9 @@ class Accounts:
         save_json(self.path('index.json'),index);self.index=index;self.profile=profile;self.dirty=False
         try:path.unlink(missing_ok=True)
         except OSError:self.log.warning('ACCOUNT_REMOVAL_FILE_RETAINED')
+        try:self.garage.path(key).unlink(missing_ok=True)
+        except OSError:self.log.warning('GARAGE_REMOVAL_FILE_RETAINED')
+        self.garage.activate(self.profile)
         self.log.info('ACCOUNT_LOCAL_REMOVED')
     def edit(self,key,values):
         self.offline();require(self.profile and self.profile['key']==key,'Active account changed')
@@ -168,6 +177,23 @@ class Accounts:
         self.offline();require(self.profile and self.profile['key']==key,'Active account changed')
         p=copy.deepcopy(self.profile);p['preferences'].pop('manual_resources',None)
         save_json(self.path(key+'.json'),p);self.profile=p;self.log.info('ACCOUNT_MANUAL_RESET')
+    def garage_preferences(self):
+        p=self.profile['preferences'] if self.profile else {}
+        return copy.deepcopy(p.get('garage_filters',DEFAULT_FILTERS)),set(p.get('garage_protected',[]))
+    def set_garage_filters(self,key,value):
+        require(self.profile and self.profile['key']==key and not self.warning,'Active account changed')
+        value=filters(copy.deepcopy(value))
+        if value!=self.profile['preferences'].get('garage_filters',DEFAULT_FILTERS):
+            self.profile['preferences']['garage_filters']=value;self.dirty=True;self.flush()
+    def protect_tank(self,key,tank_id):
+        require(self.profile and self.profile['key']==key and not self.warning,'Active account changed')
+        require(num(tank_id,1,0xffffffff) and self.garage.data and any(r['tank_id']==tank_id for r in self.garage.data['snapshot']['rows']),'Tank unavailable')
+        _,protected=self.garage_preferences()
+        if tank_id in protected:protected.remove(tank_id)
+        else:
+            require(len(protected)<MAX_TANKS,'Protection limit')
+            protected.add(tank_id)
+        self.profile['preferences']['garage_protected']=sorted(protected);self.dirty=True;self.flush()
     def manual(self):
         return set(self.profile['preferences'].get('manual_resources',{})) if self.profile else set()
     def close(self):

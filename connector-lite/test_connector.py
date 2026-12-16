@@ -37,7 +37,57 @@ if len(sys.argv)>1 and sys.argv[1].endswith('.wotmod'):
 else:
     import mod_wot_quartermaster_lite_connector as m
 
+class Vehicle(object):
+    def __init__(self,inv,cd):
+        self.invID=inv;self.intCD=cd;self.userName=u'Test tank';self.level=5;self.nationID=0
+        self.type='heavyTank';self.isElite=False;self.isPremium=False;self.isCollectible=False;self.isRented=False;self.xp=0
+        item=namedtuple('Item','intCD userName count')(44,u'Gun',20)
+        for a in ('gun','turret','engine','chassis','radio','fuelTank'):setattr(self,a,item)
+        self.optDevices=namedtuple('Slots','installed')([None,item])
+        self.shells=namedtuple('Slots','installed')([item])
+        self.consumables=namedtuple('Slots','installed')([])
+class Inventory(object):
+    def __init__(self,rows):self.rows=rows;self.synced=True
+    def getInvIDsIterator(self):return iter(self.rows)
+    def isSynced(self):return self.synced
+    def getFreeSlots(self,n):return n-len(self.rows)
+class Items(object):
+    def __init__(self,rows):
+        self.inventory=Inventory(rows)
+        self.stats=type('Stats',(),{'isSynced':lambda self:True,'vehiclesXPs':{11:42},'vehicleSlots':1000})()
+    def getVehicle(self,i):return self.inventory.rows[i]
+
 class Test(unittest.TestCase):
+    def test_garage_complete_partial_and_account_boundary(self):
+        rows={1:Vehicle(1,11),2:Vehicle(2,22)}
+        items=Items(rows);c=m.GarageCollector()
+        cur=namedtuple('Current','isPresent item')(lambda:True,rows[1])
+        out=c.collect(items,cur,'a','2.4.2.1')
+        self.assertEqual([r['tank_id'] for r in out['rows']],[11,22])
+        self.assertEqual(out['rows'][0]['xp'],42)
+        self.assertEqual(out['rows'][1]['xp'],0)
+        self.assertEqual(out['rows'][0]['ammunition'][0]['count'],20)
+        self.assertEqual(out['selected'],1);self.assertEqual(out['free'],998)
+        items.inventory.synced=False
+        self.assertIsNone(c.collect(items,cur,'a','2.4.2.1'))
+        items.inventory.synced=True
+        del rows[2]
+        self.assertEqual(len(c.collect(items,cur,'a','2.4.2.1')['rows']),1)
+        rows[3]=Vehicle(7,33)
+        self.assertIsNone(c.collect(items,cur,'a','2.4.2.1'))
+        rows.clear()
+        self.assertEqual(c.collect(items,cur,'b','2.4.2.1')['rows'],[])
+    def test_batched_large_garage(self):
+        rows={i:Vehicle(i,1000+i) for i in range(1,501)}
+        items=Items(rows);c=m.GarageCollector()
+        cur=namedtuple('Current','isPresent item')(lambda:False,None)
+        self.assertIsNone(c.collect(items,cur,'a','2.4.2.1'))
+        out=None
+        for _ in range(500):
+            out=c.collect(items,cur,'a','2.4.2.1')
+            if out is not None:break
+        self.assertEqual(len(out['rows']),500)
+
     def test_config_and_heartbeat(self):
         folder=tempfile.mkdtemp(); old=os.getcwd()
         try:
@@ -68,7 +118,7 @@ class Test(unittest.TestCase):
             c.tick();s=json.load(open(p));self.assertIsNone(s['username']);self.assertEqual(s['status'],'garage');self.assertEqual(s['account'],old_key)
             helpers.isPlayerAccount=lambda:False
             c.tick();s=json.load(open(p));self.assertEqual(s['status'],'outside_garage')
-            self.assertIsNone(s['account']);self.assertIsNone(s['username']);self.assertIsNone(s['selected_tank']);self.assertIsNone(s['resources'])
+            self.assertIsNone(s['account']);self.assertIsNone(s['username']);self.assertIsNone(s['selected_tank']);self.assertIsNone(s['resources']);self.assertIsNone(s['garage'])
             c.stop();self.assertEqual(json.load(open(p))['status'],'stopped')
             for other in ('connector.ini','wot_master_connector.wotmod'):
                 self.assertEqual(open(os.path.join(mods,other)).read(),'untouched')

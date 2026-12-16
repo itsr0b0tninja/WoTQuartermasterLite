@@ -36,17 +36,17 @@ def manifest_for(folder,app,module,failed=False):
         shutil.copy2(ROOT/'fixture-exe'/EXE,folder/EXE)
     else:
         shutil.copy2(DIST/EXE,folder/EXE)
-    entry=asset(folder/EXE,'v0.2.5' if app else 'v0.2.4')|{'version':'0.2.5' if app else '0.2.4','description':'Isolated update fixture'}
+    entry=asset(folder/EXE,'v0.3.1' if app else 'v0.3.0')|{'version':'0.3.1' if app else '0.3.0','description':'Isolated update fixture'}
     if module:
         ver='0.1.1'; p=folder/('dummy-'+ver+'.qmodule')
-        new=OLD|{'version':ver,'min_app_version':'0.2.5' if app and app!='bad' else '0.2.4'}
+        new=OLD|{'version':ver,'min_app_version':'0.3.1' if app and app!='bad' else '0.3.0'}
         meta={k:new[k] for k in ('id','name','version','min_app_version','module_api','dependencies')}
         meta['entry_point']='main.py:register'
         source=(ROOT/'module-src'/'dummy'/'main.py').read_text(encoding='utf-8')
         if failed: source='def register(context): raise RuntimeError("Deliberate registration failure")\n'
         with zipfile.ZipFile(p,'w') as z:
             z.writestr('module.json',json.dumps(meta)); z.writestr('main.py',source)
-        new.update(asset(p,'v0.2.5'))
+        new.update(asset(p,'v0.3.1'))
     else:
         new=OLD.copy(); shutil.copy2(DIST/'dummy-0.1.0.qmodule',folder/'dummy-0.1.0.qmodule')
     result={'schema':1,'app':entry,'modules':[new]}

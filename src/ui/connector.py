@@ -7,12 +7,13 @@ from PySide6.QtWidgets import QFileDialog,QMessageBox
 from core.connector import Connector,detect_game,version,entry,MOD,INI,config_bytes
 from core.modules import Transport
 from core.accounts import Accounts,FIELDS
+from core.garage import Catalogue
 
 class ConnectorController:
     def __init__(self,w,maintenance,smoke):
         self.w=w;self.m=maintenance;self.smoke=smoke
         self.core=Connector(maintenance.root,maintenance.store.log)
-        self.accounts=Accounts(maintenance.root,maintenance.store.log);w.accounts=self.accounts
+        self.accounts=Accounts(maintenance.root,maintenance.store.log);w.accounts=self.accounts;self.catalogue=Catalogue()
         self.worker=None;self.results=queue.Queue()
         self.timer=QTimer(w);self.timer.setInterval(5000);self.timer.timeout.connect(self.poll)
         self.delivery=QTimer(w);self.delivery.setInterval(100);self.delivery.timeout.connect(self.deliver)
@@ -33,7 +34,7 @@ class ConnectorController:
         def work():
             result=self.core.poll()
             self.m.database.observe_reference(result)
-            self.results.put(result)
+            self.results.put(self.catalogue.enrich(result,self.m.database))
         self.worker=threading.Thread(target=work,daemon=True,name='Lite Connector heartbeat');self.worker.start();self.delivery.start()
     def deliver(self):
         try:r=self.results.get_nowait()
@@ -129,38 +130,81 @@ def compiled_connector_smoke(w,fixture):
     """Explicit CI-only disposable game folder and exact compiled wotmod."""
     fixture=Path(fixture).resolve(strict=True);e=entry(json.loads(fixture.read_text(encoding='utf-8')))
     raw=(fixture.parent/e['url'].rsplit('/',1)[1]).read_bytes()
+    payloads={e['sha256']:raw}
     class Local:
-        def download(self,e,p,cancel,progress):p.write_bytes(raw);progress(e['size'],e['size'])
+        def download(self,e,p,cancel,progress):p.write_bytes(payloads[e['sha256']]);progress(e['size'],e['size'])
     root=w.maintenance.root;game=root/'cache'/'connector-smoke-game';patch=e['game_versions'][0]
     mods=game/'mods'/patch;mods.mkdir(parents=True)
     (game/'WorldOfTanks.exe').touch();(game/'version.xml').write_text('<root><version>'+patch+'</version></root>')
     others={mods/n:b'untouched' for n in ('connector.ini','wot_companion_connector.wotmod','wot_master_connector.wotmod')}
     for p,b in others.items():p.write_bytes(b)
     ctrl=w.maintenance.connector;c=Connector(root,w.logger,Local(),lambda:True);ctrl.core=c
-    c.select(game,'eu');c.set_available(e);c.install();c.verify()
+    c.select(game,'eu')
+    prior=fixture.parent/'previous-connector.json'
+    if prior.exists():
+        previous=entry(json.loads(prior.read_text(encoding='utf-8')))
+        previous_raw=(fixture.parent/previous['url'].rsplit('/',1)[1]).read_bytes()
+        payloads[previous['sha256']]=previous_raw
+        c.set_available(previous);c.install();c.verify()
+        assert (mods/MOD).read_bytes()==previous_raw
+        c.set_available(e);c.install();c.verify()
+        assert c.state()['previous']==previous
+        c.rollback();c.verify();assert (mods/MOD).read_bytes()==previous_raw
+        c.install(e);c.verify()
+    else:c.set_available(e);c.install();c.verify()
     assert (mods/MOD).read_bytes()==raw and (mods/INI).read_bytes()==config_bytes(c.folder,'eu',c.owner)
     s=dict(schema=1,connector_version=e['version'],installation=c.owner,region='eu',game_version=patch,session='b'*32,revision=1,heartbeat_at=time.time(),status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)
     if version(e['version'])>=version('0.1.2'):s['username']='Test_Player'
     if version(e['version'])>=version('0.1.3'):s['resources']=dict(credits=1450000,gold=250,bonds=3200,free_xp=12450,premium=True,premium_expiry=1900000000)
+    def tank_row(inv,cd,name,tier,nation,cls):
+        return dict(inventory_id=inv,tank_id=cd,name=name,tier=tier,nation_id=nation,vehicle_class=cls,elite=False,premium=False,collector=False,rental=False,
+                    xp=100,modules={k:None for k in ('gun','turret','engine','chassis','radio','fuelTank')},equipment=[],
+                    ammunition=[{'id':77,'name':'Test shell','count':12}],consumables=[])
+    def garage(rows):
+        return dict(patch=patch,observed_at=time.time(),rows=rows,slots=10,free=10-len(rows),selected=rows[0]['inventory_id'] if rows else None)
+    main_rows=[tank_row(1,5953,'AMX 38',3,4,'lightTank'),tank_row(2,100,'Test KV',5,0,'heavyTank')]
+    second_rows=[tank_row(3,200,'Other tank',6,2,'mediumTank')]
+    if version(e['version'])>=version('0.1.4'):s['garage']=garage(main_rows)
     (c.folder/'connector.json').write_text(json.dumps(s));r=c.poll();assert r['state']=='Connected'
     w.navigate('App Settings');w.select_settings('connector');ctrl.refresh(r)
     from PySide6.QtWidgets import QApplication
     QApplication.processEvents()
     assert 'AMX 38' in w.connector_details.text() and w.connector_verify.isVisible()
+    if version(e['version'])>=version('0.1.4'):
+        w.navigate('Garage');g=w.garage_page;QApplication.processEvents()
+        assert g.cards.count()==2 and 'Owned: 2' in g.count.text() and 'Live' in g.status.text()
+        g.controls['nation']['France'].click();assert g.cards.count()==1
+        assert 'AMX 38' in g.detail_title.text() and 'Test shell' in g.details.text()
+        g.protection.click();assert 5953 in ctrl.accounts.garage_preferences()[1]
+        g.protect_filter.click();assert g.cards.count()==1
+        g.reset.click();assert g.cards.count()==2
+        # Save a filter per account, verify direct controls and protection isolation on switch.
+        g.controls['tiers'][3].click();assert g.cards.count()==1
+        assert not g.findChildren(__import__('PySide6.QtWidgets',fromlist=['QComboBox']).QComboBox)
+        w.navigate('App Settings');w.select_settings('connector')
     if version(e['version'])>=version('0.1.2'):
         assert 'Account: Test_Player' in w.connector_details.text() and 'Test_Player' in w.account_status.text()
         assert 'a'*24 not in w.connector_details.text()
     if version(e['version'])>=version('0.1.3'):
         original=s['resources'].copy()
         s.update(revision=2,account='c'*24,username='Other_Player',resources=original|{'credits':42},heartbeat_at=time.time())
+        if 'garage' in s:s['garage']=garage(second_rows)
         (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        if 'garage' in s:
+            w.navigate('Garage');assert w.garage_page.cards.count()==1 and 'Other tank' in w.garage_page.detail_title.text()
+            assert not ctrl.accounts.garage_preferences()[1]
         assert 'Other_Player' in w.account_status.text() and w.account_balances['credits'].text()=='42'
         s.update(revision=3,account='a'*24,username='Test_Player',resources=original|{'credits':None},heartbeat_at=time.time())
+        if 'garage' in s:s['garage']=None
         (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        if 'garage' in s:
+            w.navigate('Garage');assert w.garage_page.cards.count()==1 and 'AMX 38' in w.garage_page.detail_title.text()
+            assert 'Cached' in w.garage_page.status.text() and ctrl.accounts.garage_preferences()[1]=={5953}
         assert w.account_balances['credits'].text()=='1,450,000 (cached)' and len(ctrl.accounts.summaries())==2
     s.update(revision=s['revision']+1,status='outside_garage',account=None,selected_tank=None,heartbeat_at=time.time())
     if 'username' in s:s['username']=None
     if 'resources' in s:s['resources']=None
+    if 'garage' in s:s['garage']=None
     w.navigate('Account');assert 'Test_Player' in w.account_title.text()
     if version(e['version'])>=version('0.1.3'):assert '1,450,000' in w.account_balances['credits'].text()
     w.navigate('App Settings');w.select_settings('connector')
@@ -177,6 +221,7 @@ def compiled_connector_smoke(w,fixture):
         from core.maintenance import create_backup,inspect_backup,backup_path
         create_backup(root);_,backup=inspect_backup(backup_path(root))
         assert json.loads(backup['accounts/'+key+'.json'])['preferences']['manual_resources']['credits']==987
+        if 'garage' in s:assert 'accounts/'+key+'.garage.json' in backup and 'accounts/eu-'+'a'*24+'.garage.json' in backup
         w.account_reset.click();assert w.account_balances['credits'].text()=='42 (cached)'
         # Reconcile valid live values after an offline change in the actual UI.
         w.account_edit.click();w.account_fields['credits'].setText('999');w.account_save.click()
@@ -198,10 +243,12 @@ def compiled_connector_smoke(w,fixture):
         try:w.account_remove.click()
         finally:removal.stop()
         assert key not in ctrl.accounts.summaries()
+        if 'garage' in s:assert not ctrl.accounts.garage.path(key).exists()
         s.update(revision=s['revision']+1,status='garage',account='c'*24,username='Other_Player',
                  selected_tank={'tank_id':5953,'name':'AMX 38'},resources=original|{'credits':42},heartbeat_at=time.time())
         (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
         assert key in ctrl.accounts.summaries() and not ctrl.accounts.manual()
+        if 'garage' in s:assert ctrl.accounts.garage.data is None
         s.update(revision=s['revision']+1,status='outside_garage',account=None,username=None,resources=None,selected_tank=None,heartbeat_at=time.time())
         (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
         w.account_select.setCurrentIndex(w.account_select.findData('eu-'+'a'*24));w.account_switch.click()
@@ -233,3 +280,6 @@ def compiled_connector_smoke(w,fixture):
     ctrl.refresh()
     saved=Accounts(root,w.logger);assert saved.profile['username']=='Test_Player' and not saved.live
     assert 'Offline' in w.account_status.text()
+    if version(e['version'])>=version('0.1.4'):
+        assert saved.garage.data['snapshot']['rows'][0]['tank_id']==5953 and saved.garage_preferences()[1]=={5953}
+        w.navigate('Garage');assert w.garage_page.cards.count()==1 and 'Cached' in w.garage_page.status.text()

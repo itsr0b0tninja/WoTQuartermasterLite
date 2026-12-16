@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QScrollArea, QSizePolicy, QProgressBar, QComboBox, QCheckBox, QMessageBox, QLineEdit, QFormLayout)
 from core.foundation import VERSION, COPYRIGHT, bundled_assets, CATEGORIES
 from ui.preferences import make_settings
+from ui.garage import GaragePage
 
 PAGES = {'Account': ('Account overview', '0.2.4'), 'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
          'Progression': ('Progression', '0.7.x'), 'Garage': ('Garage', '0.3.0'),
@@ -83,8 +84,8 @@ class Window(QMainWindow):
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); scroll.setFixedHeight(65); l.addWidget(scroll)
         self.stack=QStackedWidget(); self.pages={}; l.addWidget(self.stack,1)
         for n,(title,version) in PAGES.items():
-            page=self.account_page() if n=='Account' else self.advisor() if n=='Advisor' else make_settings(self,label,panel) if n=='App Settings' else self.placeholder(title,'Gameplay settings will be added with their features' if n=='Program Settings' else version)
-            if n=='App Settings': area=page
+            page=self.account_page() if n=='Account' else self.garage_view() if n=='Garage' else self.advisor() if n=='Advisor' else make_settings(self,label,panel) if n=='App Settings' else self.placeholder(title,'Gameplay settings will be added with their features' if n=='Program Settings' else version)
+            if n in ('App Settings','Garage'): area=page
             else:
                 area=QScrollArea(); area.setWidgetResizable(True); area.setWidget(page)
             self.pages[n]=area; self.stack.addWidget(area)
@@ -95,6 +96,9 @@ class Window(QMainWindow):
         self.connector_indicator.clicked.connect(lambda:(self.navigate('App Settings'),self.select_settings('connector')))
         self.update_indicator=QPushButton('Updates'); self.update_indicator.setStyleSheet('padding: 2px 8px;'); self.statusBar().addPermanentWidget(self.update_indicator)
         self.statusBar().addPermanentWidget(label('v'+VERSION+'  |  © '+COPYRIGHT,'muted'))
+
+    def garage_view(self):
+        self.garage_page=GaragePage(self);return self.garage_page
 
     def account_page(self):
         page=QWidget(); l=QVBoxLayout(page);l.setContentsMargins(16,16,16,16)
@@ -220,6 +224,7 @@ class Window(QMainWindow):
             self.account_select.setCurrentIndex(max(0,self.account_select.findData(selected if selected in rows else active)))
             self.account_select.blockSignals(False);self.account_entries=entries
         self.account_controls()
+        if self.current_page=='Garage':self.garage_page.sync(accounts)
 
     def software_settings(self):
         page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(16,16,16,16)
@@ -280,6 +285,7 @@ class Window(QMainWindow):
             self.pages[n].setWidget(page)
         self.stack.setCurrentWidget(self.pages[n]); self.buttons[n].setChecked(True)
         if n=='App Settings' and getattr(self,'maintenance',None): self.maintenance.opened()
+        if n=='Garage':self.garage_page.sync(getattr(self,'accounts',None))
 
     def advisor(self):
         page=QWidget(); row=QHBoxLayout(page); row.setContentsMargins(16,16,16,16); row.setSpacing(14)

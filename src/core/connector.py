@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from .foundation import unsafe,VERSION as APP_VERSION,MARKER
 from .accounts import validate_resources
+from .garage import validate_snapshot,LIMIT as GARAGE_LIMIT
 from .modules import checked_path,read_limited,parse_json,save_json,asset,version,Transport,MANIFEST,MAX_MANIFEST,RELEASE,DIGEST
 
 MOD='wot_quartermaster_lite_connector.wotmod'
@@ -19,7 +20,7 @@ PATCH=re.compile(r'\d+\.\d+\.\d+\.\d+\Z')
 HEX32=re.compile(r'[a-f0-9]{32}\Z')
 HEX24=re.compile(r'[a-f0-9]{24}\Z')
 LIMIT=1024*1024
-SNAP_LIMIT=16384
+SNAP_LIMIT=GARAGE_LIMIT
 SCHEMA=1
 def need(ok,msg):
     if not ok:raise ValueError(msg)
@@ -250,7 +251,7 @@ class Connector:
             return self.poll()
     def report(self,state,**kw):
         if kw.get('heartbeat') is not None:self.last_heartbeat=kw['heartbeat']
-        result={'state':state,'game':None,'patch':None,'installed':None,'available':self.available['version'] if self.available else None,'account':None,'username':None,'resources':None,'tank':None,'heartbeat':self.last_heartbeat,'previous':False}|kw
+        result={'state':state,'game':None,'patch':None,'installed':None,'available':self.available['version'] if self.available else None,'account':None,'username':None,'resources':None,'garage':None,'tank':None,'heartbeat':self.last_heartbeat,'previous':False}|kw
         self.info=result
         if state!=self.last_state:
             (self.log.warning if state=='Invalid or unavailable Connector data' else self.log.info)('CONNECTOR_STATE %s',state);self.last_state=state
@@ -302,6 +303,7 @@ class Connector:
         need(isinstance(s,dict),'Invalid snapshot envelope')
         fields=required|{'username'} if version(m['current']['version'])>=version('0.1.2') else required
         if version(m['current']['version'])>=version('0.1.3'):fields=fields|{'resources'}
+        if version(m['current']['version'])>=version('0.1.4'):fields=fields|{'garage'}
         need(set(s)==fields,'Invalid snapshot envelope')
         if type(s['schema']) is not int or s['schema']!=SCHEMA or s['connector_version']!=m['current']['version'] or s['installation']!=self.owner or s['region']!=m['region'] or s['game_version']!=patch:
             return self.report('Waiting for current Connector session',**base)
@@ -314,7 +316,7 @@ class Connector:
             self.retired.add(self.last[0]);need(len(self.retired)<=4096,'Too many retired sessions')
         need(sid not in self.retired,'Retired session')
         if self.last and self.last[0]==sid:need(rev>self.last[1] or rev==self.last[1] and digest==self.last_digest,'Out-of-order snapshot')
-        status=s['status'];key=s['account'];tank=s['selected_tank'];err=s['error'];username=s.get('username');resources=s.get('resources')
+        status=s['status'];key=s['account'];tank=s['selected_tank'];err=s['error'];username=s.get('username');resources=s.get('resources');garage=s.get('garage')
         need(err is None or isinstance(err,str) and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,79}',err),'Invalid field error')
         statuses={'starting':'Starting','stopped':'Game not running','outside_garage':'Outside garage','waiting_for_sync':'Waiting for account synchronisation','error':'Game collection failed','garage':'Connected'}
         need(status in statuses,'Invalid game state')
@@ -322,13 +324,16 @@ class Connector:
             need(isinstance(key,str) and HEX24.fullmatch(key),'Invalid account identifier')
             need(username is None or isinstance(username,str) and 0<len(username)<=64 and bool(username.strip()) and username.isprintable(),'Invalid account username')
             if version(m['current']['version'])>=version('0.1.3'):validate_resources(resources)
+            if garage is not None:
+                try:validate_snapshot(garage,patch,hb)
+                except ValueError:garage=None # Keep valid heartbeat/resources; never adopt malformed ownership.
             if tank is not None:
                 need(isinstance(tank,dict) and set(tank)=={'tank_id','name'} and type(tank['tank_id']) is int and tank['tank_id']>0 and isinstance(tank['name'],str) and 0<len(tank['name'])<=256 and tank['name'].isprintable(),'Invalid selected tank')
-        else:need(key is None and tank is None and username is None and resources is None,'Unexpected non-garage data')
+        else:need(key is None and tank is None and username is None and resources is None and garage is None,'Unexpected non-garage data')
         self.last=(sid,rev);self.last_digest=digest
         if self.available and compatible(self.available,patch) and version(self.available['version'])>version(m['current']['version']):
             base['update']=True
-        return self.report(statuses[status],**base,account=key,username=username,resources=resources,tank=tank,heartbeat=hb)
+        return self.report(statuses[status],**base,account=key,username=username,resources=resources,garage=garage,tank=tank,heartbeat=hb)
     def diagnostic(self):
         i=self.info
         return i['state']+'; installed '+str(i['installed'] or '—')+'; available '+str(i['available'] or '—')+'; game '+str(i['patch'] or '—')

@@ -13,15 +13,18 @@ import platform
 from .foundation import (Settings, atomic_text, parse_settings, unsafe, clean, log_paths, FOLDERS, VERSION)
 from .modules import checked_path, parse_json, save_json, read_limited, ID, MAX_MANIFEST
 from .accounts import validate_backup_file
+from .garage import LIMIT as GARAGE_LIMIT,filename as garage_filename,validate_saved
 from .corrections import FILE as CORRECTIONS_FILE,validate_backup as validate_corrections
 
 INTERVAL=86400
-MAX_TOTAL=16*1024**2
-MAX_FILES=195
+MAX_TOTAL=64*1024**2
+MAX_FILES=323
 BACKUP='latest.qbackup'
 def backup_path(root): return checked_path(Path(root),'backups',BACKUP)
+GARAGE_NAME=re.compile(r'accounts/((?:eu|na|asia)-[a-f0-9]{24})\.garage\.json\Z')
+def file_limit(name):return GARAGE_LIMIT if GARAGE_NAME.fullmatch(name) else MAX_MANIFEST
 def allowed(name):
-    return name in ('settings.ini','database/'+CORRECTIONS_FILE) or bool(re.fullmatch(r'components/module_preferences/[a-z][a-z0-9_]{0,39}\.json',name)) or name=='accounts/index.json' or bool(re.fullmatch(r'accounts/(eu|na|asia)-[a-f0-9]{24}\.json',name))
+    return name in ('settings.ini','database/'+CORRECTIONS_FILE) or bool(re.fullmatch(r'components/module_preferences/[a-z][a-z0-9_]{0,39}\.json',name)) or name=='accounts/index.json' or bool(GARAGE_NAME.fullmatch(name)) or bool(re.fullmatch(r'accounts/(eu|na|asia)-[a-f0-9]{24}\.json',name))
 def source_files(root):
     root=Path(root)
     paths=[checked_path(root,'settings.ini')]
@@ -30,7 +33,11 @@ def source_files(root):
     accounts=checked_path(root,'accounts');index=checked_path(accounts,'index.json')
     if index.exists():
         meta=validate_backup_file('accounts/index.json',read_limited(index));paths.append(index)
-        paths.extend(checked_path(accounts,key+'.json') for key in sorted(meta['profiles']))
+        for key in sorted(meta['profiles']):
+            p=checked_path(accounts,key+'.json')
+            profile=validate_backup_file('accounts/'+key+'.json',read_limited(p));paths.append(p)
+            if profile['preferences'].get('garage_saved'):
+                paths.append(checked_path(accounts,garage_filename(key)))
     correction=checked_path(root,'database',CORRECTIONS_FILE)
     if correction.exists():paths.append(correction)
     if len(paths)>MAX_FILES: raise ValueError('Too many preference files')
@@ -39,24 +46,41 @@ def source_files(root):
         name=path.relative_to(root).as_posix()
         if not allowed(name) or unsafe(path) or not path.is_file(): raise ValueError('Unsafe backup source')
         size=path.stat().st_size
-        if size>MAX_MANIFEST or total+size>MAX_TOTAL: raise ValueError('Backup size exceeded')
+        if size>file_limit(name) or total+size>MAX_TOTAL: raise ValueError('Backup size exceeded')
         raw=path.read_bytes(); total+=len(raw)
         validate(name,raw); data[name]=raw
+    validate_accounts(data)
     return data
 def validate(name,data):
-    if not allowed(name) or len(data)>MAX_MANIFEST: raise ValueError('Invalid backup file')
+    if not allowed(name) or len(data)>file_limit(name): raise ValueError('Invalid backup file')
     if name=='settings.ini': parse_settings(data.decode('utf-8'))
+    elif GARAGE_NAME.fullmatch(name):validate_saved(parse_json(data),GARAGE_NAME.fullmatch(name).group(1))
     elif name.startswith('accounts/'):validate_backup_file(name,data)
     elif name=='database/'+CORRECTIONS_FILE:validate_corrections(data)
     elif not isinstance(parse_json(data),dict): raise ValueError('Invalid preferences')
+def validate_accounts(data):
+    if 'accounts/index.json' not in data:
+        if any(n.startswith('accounts/') for n in data):raise ValueError('Missing account index')
+        return
+    index=validate_backup_file('accounts/index.json',data['accounts/index.json'])
+    expected={'accounts/index.json'}
+    for key in index['profiles']:
+        name='accounts/'+key+'.json';expected.add(name)
+        if name not in data:raise ValueError('Incomplete account backup')
+        p=validate_backup_file(name,data[name])
+        if p['preferences'].get('garage_saved'):
+            gn='accounts/'+garage_filename(key);expected.add(gn)
+            if gn not in data:raise ValueError('Incomplete garage backup')
+            validate_saved(parse_json(data[gn]),key,p['created'])
+    if {n for n in data if n.startswith('accounts/')}!=expected:raise ValueError('Incomplete or unrelated account backup')
 def inspect_backup(path):
     if unsafe(path) or not path.is_file() or path.stat().st_size>MAX_TOTAL+MAX_MANIFEST: raise ValueError('Invalid backup')
     with zipfile.ZipFile(path) as z:
         infos=z.infolist(); names=[i.filename for i in infos]
         if len(infos)>MAX_FILES+1 or len(names)!=len(set(names)) or 'manifest.json' not in names: raise ValueError('Invalid backup entries')
-        if sum(i.file_size for i in infos)>MAX_TOTAL+MAX_MANIFEST or any(i.file_size>MAX_MANIFEST for i in infos): raise ValueError('Backup size limit')
+        if sum(i.file_size for i in infos)>MAX_TOTAL+MAX_MANIFEST or any(i.file_size>file_limit(i.filename) for i in infos): raise ValueError('Backup size limit')
         meta=parse_json(z.read('manifest.json'))
-        if meta.get('format') not in ('lite-preferences-v1','lite-profiles-v2','lite-local-v3') or not isinstance(meta.get('created'),(int,float)): raise ValueError('Unsupported backup')
+        if meta.get('format') not in ('lite-preferences-v1','lite-profiles-v2','lite-local-v3','lite-garage-v4') or not isinstance(meta.get('created'),(int,float)): raise ValueError('Unsupported backup')
         files=meta['files']
         if set(names)!=(set(files)|{'manifest.json'}) or 'settings.ini' not in files: raise ValueError('Invalid manifest')
         data={}
@@ -65,10 +89,7 @@ def inspect_backup(path):
             raw=z.read(name)
             if e!={'size':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}: raise ValueError('Backup checksum mismatch')
             validate(name,raw); data[name]=raw
-        if 'accounts/index.json' in data:
-            index=validate_backup_file('accounts/index.json',data['accounts/index.json'])
-            if {n for n in data if n.startswith('accounts/')}!={'accounts/index.json'}|{'accounts/'+k+'.json' for k in index['profiles']}:raise ValueError('Incomplete account backup')
-        elif any(n.startswith('accounts/') for n in data):raise ValueError('Missing account index')
+        validate_accounts(data)
         return meta,data
 def backup_due(root,now=None):
     try: meta,_=inspect_backup(backup_path(root)); created=meta['created']
@@ -77,7 +98,7 @@ def backup_due(root,now=None):
     return now-created>=INTERVAL or created>now+60
 def create_backup(root,now=None):
     data=source_files(root); path=backup_path(root)
-    meta={'format':'lite-local-v3' if 'database/'+CORRECTIONS_FILE in data else 'lite-profiles-v2' if 'accounts/index.json' in data else 'lite-preferences-v1','created':time.time() if now is None else now,
+    meta={'format':'lite-garage-v4' if any(GARAGE_NAME.fullmatch(k) for k in data) else 'lite-local-v3' if 'database/'+CORRECTIONS_FILE in data else 'lite-profiles-v2' if 'accounts/index.json' in data else 'lite-preferences-v1','created':time.time() if now is None else now,
           'files':{k:{'size':len(v),'sha256':hashlib.sha256(v).hexdigest()} for k,v in data.items()}}
     fd,name=tempfile.mkstemp(prefix='.backup-',dir=path.parent); os.close(fd); temp=Path(name)
     try:
@@ -99,7 +120,7 @@ def apply_restore(root):
     if parse_json(read_limited(marker))!={'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}: raise ValueError('Backup changed since approval')
     # Snapshot current settings/preferences only, in bounded memory; validate before touching live data.
     root=Path(root); dest={k:checked_path(root,*k.split('/')) for k in data}
-    before={k:(p.read_bytes() if p.exists() and p.is_file() and p.stat().st_size<=MAX_MANIFEST else None) for k,p in dest.items()}
+    before={k:(p.read_bytes() if p.exists() and p.is_file() and p.stat().st_size<=file_limit(k) else None) for k,p in dest.items()}
     if any(p.exists() and before[k] is None for k,p in dest.items()): raise ValueError('Invalid live restore target')
     # On interruption the marker remains; the same verified snapshot is reapplied next startup.
     try:
