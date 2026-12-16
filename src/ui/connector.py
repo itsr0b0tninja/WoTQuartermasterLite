@@ -31,7 +31,9 @@ class ConnectorController:
     def poll(self):
         if self.smoke or self.worker or self.m.busy or self.m.updates.busy or self.m.updates.health:return
         def work():
-            self.results.put(self.core.poll())
+            result=self.core.poll()
+            self.m.database.observe_reference(result)
+            self.results.put(result)
         self.worker=threading.Thread(target=work,daemon=True,name='Lite Connector heartbeat');self.worker.start();self.delivery.start()
     def deliver(self):
         try:r=self.results.get_nowait()
@@ -162,7 +164,51 @@ def compiled_connector_smoke(w,fixture):
     w.navigate('Account');assert 'Test_Player' in w.account_title.text()
     if version(e['version'])>=version('0.1.3'):assert '1,450,000' in w.account_balances['credits'].text()
     w.navigate('App Settings');w.select_settings('connector')
-    (c.folder/'connector.json').write_text(json.dumps(s));assert c.poll()['state']=='Outside garage'
+    (c.folder/'connector.json').write_text(json.dumps(s));outside=c.poll();assert outside['state']=='Outside garage';ctrl.refresh(outside)
+    if version(e['version'])>=version('0.1.3'):
+        w.navigate('Account');key='eu-'+'c'*24
+        w.account_select.setCurrentIndex(w.account_select.findData(key));w.account_switch.click()
+        assert 'Other_Player' in w.account_status.text()
+        w.account_edit.click();assert w.edit_key==key
+        w.account_fields['credits'].setText('987');w.account_save.click()
+        assert w.account_balances['credits'].text()=='987 (manual)'
+        assert ctrl.accounts.profile['resources']['credits']==42
+        assert Accounts(root,w.logger).view()[0]['resources']['credits']==987
+        from core.maintenance import create_backup,inspect_backup,backup_path
+        create_backup(root);_,backup=inspect_backup(backup_path(root))
+        assert json.loads(backup['accounts/'+key+'.json'])['preferences']['manual_resources']['credits']==987
+        w.account_reset.click();assert w.account_balances['credits'].text()=='42 (cached)'
+        # Reconcile valid live values after an offline change in the actual UI.
+        w.account_edit.click();w.account_fields['credits'].setText('999');w.account_save.click()
+        assert '999 (manual)' in w.account_balances['credits'].text()
+        s.update(revision=s['revision']+1,status='garage',account='c'*24,username='Other_Player',
+                 selected_tank={'tank_id':5953,'name':'AMX 38'},resources=original|{'credits':42},heartbeat_at=time.time())
+        (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        assert w.account_balances['credits'].text()=='42' and not ctrl.accounts.manual() and not w.account_edit.isEnabled()
+        s.update(revision=s['revision']+1,status='outside_garage',account=None,username=None,resources=None,selected_tank=None,heartbeat_at=time.time())
+        (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        # Confirm removal through the real dialog, then verify live recreation.
+        w.account_select.setCurrentIndex(w.account_select.findData(key))
+        removal=QTimer(w)
+        def accept_removal():
+            for dialog in QApplication.topLevelWidgets():
+                if isinstance(dialog,QMessageBox) and dialog.isVisible() and dialog.windowTitle()=='Remove local account':
+                    dialog.button(QMessageBox.StandardButton.Yes).click()
+        removal.timeout.connect(accept_removal);removal.start(20)
+        try:w.account_remove.click()
+        finally:removal.stop()
+        assert key not in ctrl.accounts.summaries()
+        s.update(revision=s['revision']+1,status='garage',account='c'*24,username='Other_Player',
+                 selected_tank={'tank_id':5953,'name':'AMX 38'},resources=original|{'credits':42},heartbeat_at=time.time())
+        (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        assert key in ctrl.accounts.summaries() and not ctrl.accounts.manual()
+        s.update(revision=s['revision']+1,status='outside_garage',account=None,username=None,resources=None,selected_tank=None,heartbeat_at=time.time())
+        (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        w.account_select.setCurrentIndex(w.account_select.findData('eu-'+'a'*24));w.account_switch.click()
+        assert 'Test_Player' in w.account_status.text()
+        w.account_edit.click();w.account_fields['credits'].setText('123');w.account_cancel.click()
+        assert w.account_balances['credits'].text()=='1,450,000 (cached)'
+        w.navigate('App Settings');w.select_settings('connector')
     # Actual button, maintenance worker and visible success dialog, not a direct core call.
     observed=[]
     timer=QTimer(w)
@@ -185,6 +231,5 @@ def compiled_connector_smoke(w,fixture):
     c.uninstall();assert not (mods/MOD).exists() and not (mods/INI).exists()
     assert all(p.read_bytes()==b for p,b in others.items())
     ctrl.refresh()
-    from core.accounts import Accounts
     saved=Accounts(root,w.logger);assert saved.profile['username']=='Test_Player' and not saved.live
     assert 'Offline' in w.account_status.text()

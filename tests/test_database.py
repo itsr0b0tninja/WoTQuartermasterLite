@@ -73,3 +73,30 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.t.downloads,1)
     def test_all_actual_sections(self):
         self.assertEqual(verify(self.file,self.m,deep=True),{'sections':73,'rules':233})
+
+    def test_verified_local_names_and_reconciliation(self):
+        from core.corrections import base_name,FILE
+        from core.maintenance import create_backup,inspect_backup,backup_path,stage_restore,apply_restore
+        self.db.check()
+        with self.db.read() as p:original=base_name(p,5953)
+        self.assertTrue(original)
+        changed=original+' [local CI observation]'
+        report=dict(state='Connected',patch=self.m['game_version'],tank={'tank_id':5953,'name':changed})
+        self.db.observe_reference(report)
+        self.assertEqual(self.db.vehicle_display_name(5953),changed)
+        self.assertEqual(self.db.path(self.m).read_bytes(),self.file.read_bytes())
+        path=self.db.folder/FILE;stamp=path.stat().st_mtime_ns
+        self.db.observe_reference(report);self.assertEqual(stamp,path.stat().st_mtime_ns)
+        self.assertEqual(self.db.vehicle_display_name(5953,'2.4.2.0'),original)
+        create_backup(self.root);self.assertIn('database/'+FILE,inspect_backup(backup_path(self.root))[1])
+        offline=Database(self.root,self.t);offline.load();self.assertEqual(offline.vehicle_display_name(5953),changed)
+        m3,p3=self.future(3);self.t.m=m3;self.t.p=p3
+        offline.install(m3);self.assertEqual(offline.vehicle_display_name(5953),changed)
+        offline.observe_reference(report|{'tank':{'tank_id':5953,'name':original}})
+        self.assertEqual(offline.vehicle_display_name(5953),original)
+        stage_restore(self.root);self.assertTrue(apply_restore(self.root))
+        recovered=Database(self.root,self.t);recovered.load();self.assertEqual(recovered.vehicle_display_name(5953),changed)
+        recovered.observe_reference({'state':'Game updated','patch':'2.4.3.0'})
+        self.assertEqual(recovered.vehicle_display_name(5953),original)
+        recovered.observe_reference(report|{'tank':{'tank_id':99999999,'name':'Unknown'}})
+        self.assertEqual(recovered.vehicle_display_name(5953),original)

@@ -13,14 +13,15 @@ import platform
 from .foundation import (Settings, atomic_text, parse_settings, unsafe, clean, log_paths, FOLDERS, VERSION)
 from .modules import checked_path, parse_json, save_json, read_limited, ID, MAX_MANIFEST
 from .accounts import validate_backup_file
+from .corrections import FILE as CORRECTIONS_FILE,validate_backup as validate_corrections
 
 INTERVAL=86400
 MAX_TOTAL=16*1024**2
-MAX_FILES=194
+MAX_FILES=195
 BACKUP='latest.qbackup'
 def backup_path(root): return checked_path(Path(root),'backups',BACKUP)
 def allowed(name):
-    return name=='settings.ini' or bool(re.fullmatch(r'components/module_preferences/[a-z][a-z0-9_]{0,39}\.json',name)) or name=='accounts/index.json' or bool(re.fullmatch(r'accounts/(eu|na|asia)-[a-f0-9]{24}\.json',name))
+    return name in ('settings.ini','database/'+CORRECTIONS_FILE) or bool(re.fullmatch(r'components/module_preferences/[a-z][a-z0-9_]{0,39}\.json',name)) or name=='accounts/index.json' or bool(re.fullmatch(r'accounts/(eu|na|asia)-[a-f0-9]{24}\.json',name))
 def source_files(root):
     root=Path(root)
     paths=[checked_path(root,'settings.ini')]
@@ -30,6 +31,8 @@ def source_files(root):
     if index.exists():
         meta=validate_backup_file('accounts/index.json',read_limited(index));paths.append(index)
         paths.extend(checked_path(accounts,key+'.json') for key in sorted(meta['profiles']))
+    correction=checked_path(root,'database',CORRECTIONS_FILE)
+    if correction.exists():paths.append(correction)
     if len(paths)>MAX_FILES: raise ValueError('Too many preference files')
     data={}; total=0
     for path in paths:
@@ -44,6 +47,7 @@ def validate(name,data):
     if not allowed(name) or len(data)>MAX_MANIFEST: raise ValueError('Invalid backup file')
     if name=='settings.ini': parse_settings(data.decode('utf-8'))
     elif name.startswith('accounts/'):validate_backup_file(name,data)
+    elif name=='database/'+CORRECTIONS_FILE:validate_corrections(data)
     elif not isinstance(parse_json(data),dict): raise ValueError('Invalid preferences')
 def inspect_backup(path):
     if unsafe(path) or not path.is_file() or path.stat().st_size>MAX_TOTAL+MAX_MANIFEST: raise ValueError('Invalid backup')
@@ -52,7 +56,7 @@ def inspect_backup(path):
         if len(infos)>MAX_FILES+1 or len(names)!=len(set(names)) or 'manifest.json' not in names: raise ValueError('Invalid backup entries')
         if sum(i.file_size for i in infos)>MAX_TOTAL+MAX_MANIFEST or any(i.file_size>MAX_MANIFEST for i in infos): raise ValueError('Backup size limit')
         meta=parse_json(z.read('manifest.json'))
-        if meta.get('format') not in ('lite-preferences-v1','lite-profiles-v2') or not isinstance(meta.get('created'),(int,float)): raise ValueError('Unsupported backup')
+        if meta.get('format') not in ('lite-preferences-v1','lite-profiles-v2','lite-local-v3') or not isinstance(meta.get('created'),(int,float)): raise ValueError('Unsupported backup')
         files=meta['files']
         if set(names)!=(set(files)|{'manifest.json'}) or 'settings.ini' not in files: raise ValueError('Invalid manifest')
         data={}
@@ -73,7 +77,7 @@ def backup_due(root,now=None):
     return now-created>=INTERVAL or created>now+60
 def create_backup(root,now=None):
     data=source_files(root); path=backup_path(root)
-    meta={'format':'lite-profiles-v2' if 'accounts/index.json' in data else 'lite-preferences-v1','created':time.time() if now is None else now,
+    meta={'format':'lite-local-v3' if 'database/'+CORRECTIONS_FILE in data else 'lite-profiles-v2' if 'accounts/index.json' in data else 'lite-preferences-v1','created':time.time() if now is None else now,
           'files':{k:{'size':len(v),'sha256':hashlib.sha256(v).hexdigest()} for k,v in data.items()}}
     fd,name=tempfile.mkstemp(prefix='.backup-',dir=path.parent); os.close(fd); temp=Path(name)
     try:

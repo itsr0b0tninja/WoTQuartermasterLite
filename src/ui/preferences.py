@@ -541,3 +541,11 @@ def compiled_database_smoke(w):
     QApplication.processEvents()
     assert '2.4.2.1 r2' in w.database_details.text() and w.db_check.isVisible()
     assert d.load()==d.active
+    original=d.vehicle_display_name(5953);assert original
+    changed=original+' [CI observation]'
+    d.observe_reference(dict(state='Connected',patch=d.active['game_version'],tank={'tank_id':5953,'name':changed}))
+    assert d.vehicle_display_name(5953)==changed
+    from core.database import Database
+    restored=Database(w.maintenance.root);restored.load();assert restored.vehicle_display_name(5953)==changed
+    d.observe_reference(dict(state='Connected',patch=d.active['game_version'],tank={'tank_id':5953,'name':original}))
+    assert d.vehicle_display_name(5953)==original

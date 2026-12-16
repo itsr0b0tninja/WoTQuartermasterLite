@@ -16,6 +16,19 @@ def validate_resources(data):
         require(v is None or (type(v) is bool if k=='premium' else type(v) is int and 0<=v<=9007199254740991),'Invalid resource value')
     require(data['premium'] is True or data['premium_expiry'] is None,'Unexpected premium expiry')
     return data
+def validate_manual(values):
+    require(isinstance(values,dict) and set(values)<=set(FIELDS),'Invalid manual resource fields')
+    for key,value in values.items():
+        require(value is None or (type(value) is bool if key=='premium' else type(value) is int and 0<=value<=(253402300799 if key=='premium_expiry' else 9007199254740991)),'Invalid manual resource value')
+    require(values.get('premium') is not False or values.get('premium_expiry') is None,'Unexpected premium expiry')
+    return values
+
+def effective(p):
+    if not p:return None
+    values=p['resources'].copy();values.update(p['preferences'].get('manual_resources',{}))
+    if values['premium'] is not True:values['premium_expiry']=None
+    return values
+
 def username_valid(v):
     return v is None or isinstance(v,str) and 0<len(v)<=64 and bool(v.strip()) and v.isprintable()
 def validate_profile(p,key):
@@ -24,6 +37,7 @@ def validate_profile(p,key):
     require(timestamp(p['created']) and timestamp(p['last_sync']) and p['created']<=p['last_sync'])
     validate_resources(p['resources'])
     require(isinstance(p['preferences'],dict))
+    validate_manual(p['preferences'].get('manual_resources',{}))
     return p
 def validate_index(i):
     require(isinstance(i,dict) and set(i)=={'schema','active','profiles'} and type(i['schema']) is int and i['schema']==1)
@@ -40,7 +54,7 @@ def validate_backup_file(name,raw):
 class Accounts:
     def __init__(self,root,log):
         self.root=root;self.log=log;self.index={'schema':1,'active':None,'profiles':{}}
-        self.profile=None;self.live=False;self.fresh=set();self.warning='';self.saved_at=0;self.dirty=False;self.last=None
+        self.profile=None;self.live=False;self.fresh=set();self.warning='';self.saved_at=0;self.dirty=False;self.last=None;self.connected=False
         try:
             path=self.path('index.json')
             if path.exists():
@@ -64,6 +78,7 @@ class Accounts:
         self.index=i;self.saved_at=time.monotonic();self.dirty=False
     def apply(self,r):
         """Only accept already-validated Connector reports, on the UI thread."""
+        self.connected=r.get('state')=='Connected'
         if self.warning:return False
         try:
             if r.get('state')!='Connected' or not r.get('account'):
@@ -85,19 +100,23 @@ class Accounts:
                 else:
                     require(len(self.index['profiles'])<MAX_PROFILES,'Account profile limit')
                     path=self.path(key+'.json')
-                    if path.exists():self.profile=self.load(key)
-                    else:
-                        self.profile=dict(schema=1,key=key,username=None,created=hb,last_sync=hb,resources=dict.fromkeys(FIELDS),preferences={})
-                        created=True
+                    # Unindexed remnants (including removed profiles or older backups) are not adopted.
+                    self.profile=dict(schema=1,key=key,username=None,created=hb,last_sync=hb,resources=dict.fromkeys(FIELDS),preferences={})
+                    created=True
                 self.dirty=True
             p=self.profile;self.live=True;self.fresh=set()
             if r.get('username') is not None and r['username']!=p['username']:
                 require(username_valid(r['username']));p['username']=r['username'];self.dirty=True
             if values is not None:
+                manual=p['preferences'].get('manual_resources',{})
                 for k,v in values.items():
                     if v is not None or (k=='premium_expiry' and values['premium'] is False):
                         self.fresh.add(k)
                         if v!=p['resources'][k]:p['resources'][k]=v;self.dirty=True
+                        if k in manual:del manual[k];self.dirty=True
+                if values['premium'] is False and 'premium_expiry' in manual:
+                    del manual['premium_expiry'];self.dirty=True
+                if not manual:p['preferences'].pop('manual_resources',None)
             if p['resources']['premium'] is not True:p['resources']['premium_expiry']=None
             if hb>=p['last_sync']:p['last_sync']=hb
             if self.dirty or time.monotonic()-self.saved_at>=SAVE_INTERVAL:
@@ -109,12 +128,56 @@ class Accounts:
             self.live=False;self.fresh=set();self.warning='Account synchronisation/storage failed — saved data retained where possible.'
             self.log.warning('ACCOUNT_SYNC_FAILED')
             return False
+    def offline(self):
+        require(not self.connected and not self.live and not self.warning,'Account changes available only offline')
+    def select(self,key):
+        self.offline();require(key in self.index['profiles'],'Unknown account')
+        self.flush()
+        profile=self.load(key)
+        index=copy.deepcopy(self.index);index['active']=key
+        validate_index(index);save_json(self.path('index.json'),index)
+        self.index=index;self.profile=profile;self.fresh=set();self.dirty=False
+        self.log.info('ACCOUNT_OFFLINE_SELECTED')
+    def remove(self,key):
+        self.offline();require(key in self.index['profiles'],'Unknown account')
+        self.flush()
+        index=copy.deepcopy(self.index);del index['profiles'][key]
+        if index['active']==key:index['active']=next(iter(sorted(index['profiles'])),None)
+        profile=self.load(index['active']) if index['active'] else None
+        path=self.path(key+'.json');validate_index(index)
+        # Commit logical removal before deleting the unreferenced file. A remnant is never adopted.
+        save_json(self.path('index.json'),index);self.index=index;self.profile=profile;self.dirty=False
+        try:path.unlink(missing_ok=True)
+        except OSError:self.log.warning('ACCOUNT_REMOVAL_FILE_RETAINED')
+        self.log.info('ACCOUNT_LOCAL_REMOVED')
+    def edit(self,key,values):
+        self.offline();require(self.profile and self.profile['key']==key,'Active account changed')
+        values=validate_manual(copy.deepcopy(values))
+        p=copy.deepcopy(self.profile)
+        manual=p['preferences'].get('manual_resources',{}).copy();manual.update(values)
+        merged=p['resources']|manual
+        if merged['premium'] is not True and merged['premium_expiry'] is not None:
+            if 'premium_expiry' in values and values['premium_expiry'] is not None:raise ValueError('Premium expiry requires active premium')
+            manual['premium_expiry']=None
+        validate_manual(manual)
+        if manual:p['preferences']['manual_resources']=manual
+        else:p['preferences'].pop('manual_resources',None)
+        validate_profile(p,key);save_json(self.path(key+'.json'),p)
+        self.profile=p;self.log.info('ACCOUNT_MANUAL_SAVED')
+    def reset(self,key):
+        self.offline();require(self.profile and self.profile['key']==key,'Active account changed')
+        p=copy.deepcopy(self.profile);p['preferences'].pop('manual_resources',None)
+        save_json(self.path(key+'.json'),p);self.profile=p;self.log.info('ACCOUNT_MANUAL_RESET')
+    def manual(self):
+        return set(self.profile['preferences'].get('manual_resources',{})) if self.profile else set()
     def close(self):
         if self.profile and not self.warning:
             self.dirty=True
             try:self.flush()
             except Exception:self.log.warning('ACCOUNT_SAVE_FAILED')
     def view(self):
-        return copy.deepcopy(self.profile),self.live,set(self.fresh),self.warning
+        p=copy.deepcopy(self.profile)
+        if p:p['resources']=effective(p)
+        return p,self.live,set(self.fresh),self.warning
     def summaries(self):
         return copy.deepcopy(self.index['profiles'])

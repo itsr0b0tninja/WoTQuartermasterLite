@@ -7,6 +7,7 @@ import hashlib, json, os, re, shutil, threading, uuid
 from .foundation import atomic_text, unsafe, VERSION as APP_VERSION
 from .modules import checked_path, read_limited
 from .qmpack import Pack, FORMAT, PackError, sha
+from .corrections import Corrections, patch_ok
 
 REPO='itsr0b0tninja/WoTQuartermasterDB'
 MANIFEST='https://raw.githubusercontent.com/'+REPO+'/main/database.json'
@@ -96,6 +97,7 @@ class Database:
         self.lock=threading.RLock()
         self.active=None;self.active_stamp=None;self.info=None;self.remote=None
         self.note='Not yet checked';self.checked=None
+        self.corrections=Corrections(root);self.correction_error=False
     def path(self,m): return checked_path(self.folder,manifest_entry(m)['name'])
     def state(self):
         if not self.pointer.exists(): return {'current':None,'previous':None}
@@ -124,6 +126,7 @@ class Database:
                     need(before==after,'Database changed during verification')
                     self.active=m;self.active_stamp=after;self.info=info
                     self.note='Verified locally' if role=='current' else 'Using previous verified database; repair current'
+                    self.reconcile_corrections()
                     return m
                 except Exception: continue
             self.note='No verified local database';return None
@@ -173,6 +176,7 @@ class Database:
                         try:
                             if fingerprint(p)==(x['bytes'],x['sha256']):p.unlink()
                         except (OSError,ValueError):pass
+                self.reconcile_corrections()
                 return m
             finally:temp.unlink(missing_ok=True)
     def check(self,progress=lambda n,t:None,auto=False):
@@ -201,7 +205,7 @@ class Database:
             if current:
                 try:verify(self.path(current),current)
                 except Exception:current=None
-            self.save(m,current);self.active=m;self.active_stamp=self.stamp(m);self.info=info;self.note='Previous verified database restored'
+            self.save(m,current);self.active=m;self.active_stamp=self.stamp(m);self.info=info;self.note='Previous verified database restored';self.reconcile_corrections()
     def repair(self,progress=lambda n,t:None):
         with self.lock:
             try:s=self.state()
@@ -221,10 +225,31 @@ class Database:
             need(self.active_stamp==self.stamp(m),'Database changed on disk; verify or repair')
             with Pack(self.path(m)) as p,p.snapshot():
                 yield p
+    def reconcile_corrections(self):
+        if not self.active or not self.corrections.data:return
+        try:
+            with self.read() as p:self.corrections.reconcile(p,self.active)
+        except Exception:self.correction_error=True
+    def observe_reference(self,report):
+        # Called only by the validated Connector poll worker; never on UI thread.
+        with self.lock:
+            if not self.active:return
+            try:
+                tank=report.get('tank');patch=report.get('patch')
+                if not patch_ok(patch) or self.corrections.warning:return
+                token=(self.active['sha256'],patch,tank.get('tank_id'),tank.get('name')) if isinstance(tank,dict) else None
+                if token is not None and token==self.corrections.last:return
+                if report.get('state')!='Connected' and not self.corrections.data:return
+                if report.get('state')!='Connected' and patch==self.corrections.data['game_version']:return
+                with self.read() as p:self.corrections.observe(p,self.active,report)
+            except Exception:self.correction_error=True
+    def vehicle_display_name(self,tank_id,game_version=None):
+        with self.read() as p:return self.corrections.effective(p,self.active,tank_id,game_version)
     def status(self):
         # Snapshot for diagnostics/UI; never opens or expands the database on the UI thread.
         active=self.active;remote=self.remote;info=self.info or {}
         return '\n'.join(('Installed: '+description(active),'Available: '+description(remote),
             'Size: '+(f"{active['bytes']/1024**2:.2f} MiB" if active else '—'),
             'Sections: '+str(info.get('sections','—'))+' | Protected rules: '+str(info.get('rules','—')),
+            'Local display corrections: '+('Unavailable — stored correction unreadable' if self.corrections.warning or self.correction_error else str(len((self.corrections.data or {}).get('vehicles',{})))),
             'Status: '+self.note))

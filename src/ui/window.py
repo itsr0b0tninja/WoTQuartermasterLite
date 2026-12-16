@@ -3,11 +3,11 @@ from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QPushButton, QStackedWidget, QFrame, QButtonGroup,
-    QScrollArea, QSizePolicy, QProgressBar, QComboBox, QCheckBox, QMessageBox)
+    QScrollArea, QSizePolicy, QProgressBar, QComboBox, QCheckBox, QMessageBox, QLineEdit, QFormLayout)
 from core.foundation import VERSION, COPYRIGHT, bundled_assets, CATEGORIES
 from ui.preferences import make_settings
 
-PAGES = {'Account': ('Account overview', '0.2.3'), 'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
+PAGES = {'Account': ('Account overview', '0.2.4'), 'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
          'Progression': ('Progression', '0.7.x'), 'Garage': ('Garage', '0.3.0'),
          'Tech Tree': ('Tech Tree', '0.3.3'), 'Crew': ('Crew and barracks', '0.3.2'),
          'Items': ('Items', '0.3.1'), 'History': ('Match history and session statistics', '0.4.x'),
@@ -104,18 +104,98 @@ class Window(QMainWindow):
         for key,title in (('credits','Credits'),('gold','Gold'),('bonds','Bonds'),('free_xp','Free XP'),('premium','Premium account'),('premium_expiry','Premium expiry')):
             row=QHBoxLayout();row.addWidget(label(title,'muted'));row.addStretch()
             item=label('—');self.account_balances[key]=item;row.addWidget(item);b.addLayout(row)
-        l.addWidget(w)
+        self.account_edit=QPushButton('Edit');self.account_reset=QPushButton('Reset to cached values')
+        actions=QHBoxLayout();actions.addWidget(self.account_edit);actions.addWidget(self.account_reset);actions.addStretch();b.addLayout(actions)
+        self.account_edit.clicked.connect(self.begin_account_edit);self.account_reset.clicked.connect(lambda:self.account_action('reset'))
+        self.account_editor=QWidget();form=QFormLayout(self.account_editor);self.account_fields={};self.edit_key=None;self.edit_initial={}
+        for key,title in (('credits','Credits'),('gold','Gold'),('bonds','Bonds'),('free_xp','Free XP'),('premium','Premium account'),('premium_expiry','Premium expiry (local YYYY-MM-DD HH:MM:SS)')):
+            if key=='premium':
+                field=QComboBox()
+                for text,data in (('Unavailable',None),('Active',True),('Inactive',False)):field.addItem(text,data)
+            else:field=QLineEdit();field.setPlaceholderText('Unavailable')
+            self.account_fields[key]=field;form.addRow(title,field)
+        self.account_save=QPushButton('Save');self.account_cancel=QPushButton('Cancel')
+        actions=QHBoxLayout();actions.addWidget(self.account_save);actions.addWidget(self.account_cancel);actions.addStretch();form.addRow(actions)
+        self.account_save.clicked.connect(self.save_account_edit);self.account_cancel.clicked.connect(self.cancel_account_edit)
+        self.account_editor.hide();b.addWidget(self.account_editor);l.addWidget(w)
         w,b=panel('Recognised accounts');self.account_list=label('No accounts detected','muted');b.addWidget(self.account_list)
-        b.addWidget(label('Accounts are automatically recognised when you log into World of Tanks.','muted'));l.addWidget(w);l.addStretch()
+        self.account_select=QComboBox();self.account_switch=QPushButton('Use account');self.account_remove=QPushButton('Remove local account')
+        row=QHBoxLayout();row.addWidget(self.account_select,1);row.addWidget(self.account_switch);row.addWidget(self.account_remove);b.addLayout(row)
+        self.account_switch.clicked.connect(lambda:self.account_action('select'))
+        self.account_remove.clicked.connect(lambda:self.account_action('remove'))
+        self.account_select.currentIndexChanged.connect(lambda:self.account_controls())
+        self.account_switch.setEnabled(False);self.account_remove.setEnabled(False);self.account_edit.setEnabled(False);self.account_reset.setEnabled(False)
+        b.addWidget(label('Accounts are automatically recognised when you log into World of Tanks. Offline changes affect only Lite.','muted'));l.addWidget(w);l.addStretch()
         return page
 
+    def account_available(self):
+        m=getattr(self,'maintenance',None);a=getattr(self,'accounts',None)
+        return bool(a and not a.live and not a.connected and not a.warning and not (m and (m.busy or m.updates.busy or m.updates.health)))
+    def account_controls(self):
+        a=getattr(self,'accounts',None);offline=self.account_available()
+        key=self.account_select.currentData();active=a.profile['key'] if a and a.profile else None
+        editing=self.edit_key is not None
+        self.account_select.setEnabled(offline and not editing and bool(self.account_select.count()))
+        self.account_switch.setEnabled(offline and not editing and bool(key) and key!=active)
+        self.account_remove.setEnabled(offline and not editing and bool(key))
+        self.account_edit.setEnabled(offline and not editing and bool(active))
+        self.account_reset.setEnabled(offline and not editing and bool(active) and bool(a.manual()))
+        self.account_save.setEnabled(offline and editing)
+    def cancel_account_edit(self):
+        self.edit_key=None;self.account_editor.hide();self.account_controls()
+    def begin_account_edit(self):
+        from datetime import datetime
+        if not self.account_available() or not self.accounts.profile:return
+        p,_,_,_=self.accounts.view();self.edit_key=p['key'];self.edit_initial=p['resources'].copy()
+        for key,value in self.edit_initial.items():
+            field=self.account_fields[key]
+            if key=='premium':field.setCurrentIndex(field.findData(value))
+            elif value is None:field.clear()
+            elif key=='premium_expiry':
+                try:field.setText(datetime.fromtimestamp(value).strftime('%Y-%m-%d %H:%M:%S'))
+                except (ValueError,OverflowError,OSError):field.clear()
+            else:field.setText(str(value))
+        self.account_editor.show();self.account_controls()
+    def save_account_edit(self):
+        from datetime import datetime
+        if not self.account_available() or self.edit_key is None:return
+        try:
+            values={}
+            for key,field in self.account_fields.items():
+                if key=='premium':v=field.currentData()
+                else:
+                    text=field.text().strip()
+                    if not text:v=None
+                    elif key=='premium_expiry':v=int(datetime.strptime(text,'%Y-%m-%d %H:%M:%S').timestamp())
+                    else:
+                        if not text.isascii() or not text.isdecimal() or len(text)>16:raise ValueError('Use non-negative whole numbers')
+                        v=int(text)
+                if v!=self.edit_initial[key]:values[key]=v
+            if values.get('premium') is False:values['premium_expiry']=None
+            if values:self.accounts.edit(self.edit_key,values)
+        except (ValueError,OSError,OverflowError) as e:
+            QMessageBox.warning(self,'Account',str(e));return
+        self.cancel_account_edit();self.render_account(self.accounts,{})
+    def account_action(self,action):
+        if not self.account_available() or self.edit_key is not None:return
+        a=self.accounts;key=self.account_select.currentData() if action!='reset' else a.profile['key'] if a.profile else None
+        if not key:return
+        if action=='remove':
+            if QMessageBox.question(self,'Remove local account','Delete this saved local profile and its local account data? This does not change the World of Tanks account.',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+            if not self.account_available():return
+        try:getattr(a,action)(key)
+        except (ValueError,OSError) as e:QMessageBox.warning(self,'Account',str(e));return
+        self.render_account(a,{})
     def render_account(self,accounts,report):
         from datetime import datetime
         p,live,fresh,warning=accounts.view()
         def stamp(t):
             try:return datetime.fromtimestamp(t).strftime('%d/%m/%Y %H:%M:%S')
             except (OSError,ValueError,OverflowError):return 'Unavailable'
-        state='Connected' if live else 'Offline' if p else 'Waiting for connection'
+        manual=accounts.manual()
+        state=('Connected · Live' if live else 'Offline · Manual' if manual else 'Offline · Cached') if p else 'Waiting for connection'
+        if self.edit_key is not None and (accounts.connected or accounts.warning or not p or p['key']!=self.edit_key):
+            self.cancel_account_edit()
         name=(p['username'] or 'Username unavailable') if p else 'No account'
         title=name+(' · '+p['key'].split('-')[0].upper() if p else '')
         self.account_status.setText(title+'\n'+state)
@@ -124,13 +204,22 @@ class Window(QMainWindow):
         def value(key):
             v=p['resources'][key] if p else None
             if key=='premium_expiry' and p and p['resources']['premium'] is False:return 'Not applicable'
-            if v is None:return 'Unavailable'
+            if v is None:return 'Unavailable'+(' (manual)' if key in manual else '')
             text=('Active' if v else 'Inactive') if key=='premium' else stamp(v) if key=='premium_expiry' else f'{v:,}'
-            return text+(' (cached)' if not live or key not in fresh else '')
+            return text+(' (manual)' if key in manual else ' (cached)' if not live or key not in fresh else '')
         for key,item in self.account_balances.items():item.setText(value(key))
         self.resource_bar.setText('   |   '.join(title+' '+value(key) for key,title in (('credits','Credits'),('gold','Gold'),('bonds','Bonds'),('free_xp','Free XP'))))
         rows=accounts.summaries()
-        self.account_list.setText('\n'.join((row['username'] or 'Username unavailable')+' · '+key.split('-')[0].upper()+' · '+stamp(row['last_sync']) for key,row in sorted(rows.items())) or 'No accounts detected')
+        active=p['key'] if p else None
+        self.account_list.setText('\n'.join(('Active · ' if key==active else '')+(row['username'] or 'Username unavailable')+' · '+key.split('-')[0].upper()+' · '+stamp(row['last_sync']) for key,row in sorted(rows.items())) or 'No accounts detected')
+        entries=tuple((key,(row['username'] or 'Username unavailable')+' · '+key.split('-')[0].upper()) for key,row in sorted(rows.items()))
+        if entries!=getattr(self,'account_entries',None):
+            selected=self.account_select.currentData()
+            self.account_select.blockSignals(True);self.account_select.clear()
+            for key,title in entries:self.account_select.addItem(title,key)
+            self.account_select.setCurrentIndex(max(0,self.account_select.findData(selected if selected in rows else active)))
+            self.account_select.blockSignals(False);self.account_entries=entries
+        self.account_controls()
 
     def software_settings(self):
         page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(16,16,16,16)
