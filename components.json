@@ -1,21 +1,21 @@
 {
   "app": {
-    "description": "Integrated independent read-only Connector Lite, installation, heartbeat and recovery.",
-    "sha256": "14de9155e3acded224318d4b0d43e0a3341504bde8d23bdc0329e5f56f21f877",
-    "size": 50999652,
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.1/WoTQuartermasterLite.exe",
-    "version": "0.2.1"
+    "description": "Display the actual game username and confirm successful Connector verification.",
+    "sha256": "746d30280502a2c6240cbc5df9e198795f49caef2d02750dec9937c997064086",
+    "size": 51001586,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.2/WoTQuartermasterLite.exe",
+    "version": "0.2.2"
   },
   "connector": {
-    "version": "0.1.1",
-    "min_app_version": "0.2.1",
-    "protocol": 1,
     "game_versions": [
       "2.4.2.1"
     ],
-    "size": 8648,
-    "sha256": "877da7c247aec84194d5245c2838e3b7893ab91bce36b416287b575eb346baef",
-    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/connector-lite-v0.1.1/wot_quartermaster_lite_connector-0.1.1.wotmod"
+    "min_app_version": "0.2.2",
+    "protocol": 1,
+    "sha256": "67f4abd921d57c17d24725403f888112a01fd4ae8d08a90b010c5bc87cd2e26f",
+    "size": 9365,
+    "url": "https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/v0.2.2/wot_quartermaster_lite_connector-0.1.2.wotmod",
+    "version": "0.1.2"
   },
   "modules": [
     {
