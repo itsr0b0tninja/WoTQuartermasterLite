@@ -14,16 +14,17 @@ class Tests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.base=Path(self.temp.name);self.root=prepare(self.base/'Lite');self.game=self.base/'Game';self.mods=self.game/'mods'/'2.4.2.1';self.mods.mkdir(parents=True)
         (self.game/'WorldOfTanks.exe').touch();(self.game/'version.xml').write_text('<root><version>2.4.2.1</version></root>')
-        self.other={self.mods/n:b'untouched' for n in ('connector.ini','wot_companion_connector.wotmod','master_connector.ini','wot_master_connector.wotmod')}
+        self.other={self.mods/n:b'untouched' for n in ('connector.ini','wot_companion_connector.wotmod','wot_master_connector.wotmod')}
         for p,b in self.other.items():p.write_bytes(b)
         self.log=setup_logging(self.root);self.addCleanup(self.close_log);self.t=Local();self.is_closed=True
         self.c=Connector(self.root,self.log,self.t,lambda:self.is_closed)
         self.c.select(self.game,'eu')
-        self.e=self.make('0.1.0',real=True);self.c.set_available(self.e)
+        self.real_version=json.loads((ROOT/'connector-lite/component.json').read_text())['version']
+        self.e=self.make(self.real_version,real=True);self.c.set_available(self.e)
     def close_log(self):
         for h in tuple(self.log.handlers):self.log.removeHandler(h);h.close()
     def make(self,v,real=False):
-        if real:raw=(ROOT/'connector-dist'/'wot_quartermaster_lite_connector-0.1.0.wotmod').read_bytes()
+        if real:raw=(ROOT/'connector-dist'/('wot_quartermaster_lite_connector-'+v+'.wotmod')).read_bytes()
         else:
             import io
             f=io.BytesIO()
@@ -33,7 +34,7 @@ class Tests(unittest.TestCase):
         return {'version':v,'min_app_version':'0.2.1','protocol':1,'game_versions':['2.4.2.1'],'size':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'url':RELEASE+'v0.2.1/wot_quartermaster_lite_connector-'+v+'.wotmod'}
     def snapshot(self,rev=1,sid='b'*32,**kw):
         now=time.time()
-        s=dict(schema=1,connector_version='0.1.0',installation=self.c.owner,region='eu',game_version='2.4.2.1',session=sid,revision=rev,heartbeat_at=now,status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)|kw
+        s=dict(schema=1,connector_version=self.c.state()['current']['version'],installation=self.c.owner,region='eu',game_version='2.4.2.1',session=sid,revision=rev,heartbeat_at=now,status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)|kw
         (self.c.folder/'connector.json').write_text(json.dumps(s))
         return now
     def others(self):
@@ -56,7 +57,7 @@ class Tests(unittest.TestCase):
         self.c.repair();self.c.verify();self.assertEqual(self.t.downloads,1)
         self.c.uninstall();self.assertFalse((self.mods/MOD).exists());self.assertFalse((self.mods/INI).exists());self.others()
     def test_updates_rollback_patch_and_foreign(self):
-        self.c.install();new=self.make('0.1.1');self.c.set_available(new);self.c.install()
+        self.c.install();a,b,c=map(int,self.real_version.split('.'));new=self.make('%d.%d.%d'%(a,b,c+1));self.c.set_available(new);self.c.install()
         self.assertEqual(self.c.state()['previous'],self.e)
         self.c.rollback();self.assertEqual(self.c.state()['current'],self.e);self.assertEqual(self.c.state()['previous'],new)
         (self.mods/INI).write_bytes(config_bytes(self.c.folder,'eu','f'*32))

@@ -18,7 +18,22 @@ sys.modules['skeletons.gui.shared'].IItemsCache=object
 current=types.ModuleType('CurrentVehicle')
 current.g_currentVehicle=namedtuple('Current','isPresent item')(lambda:True,namedtuple('Tank','intCD userName')(5953,u'AMX 38'))
 sys.modules['CurrentVehicle']=current
-import mod_wot_quartermaster_lite_connector as m
+# Exercise the exact compiled archive when supplied, not just the source.
+if len(sys.argv)>1 and sys.argv[1].endswith('.wotmod'):
+    import imp,zipfile
+    archive=sys.argv.pop(1);temp=tempfile.mkdtemp()
+    try:
+        with zipfile.ZipFile(archive) as z:
+            member='res/scripts/client/gui/mods/mod_wot_quartermaster_lite_connector.pyc'
+            assert z.namelist()==[member] and z.testzip() is None
+            info=z.getinfo(member)
+            assert info.compress_type==zipfile.ZIP_STORED and info.compress_size==info.file_size
+            p=os.path.join(temp,'connector.pyc')
+            with open(p,'wb') as f:f.write(z.read(member))
+        m=imp.load_compiled('mod_wot_quartermaster_lite_connector',p)
+    finally:shutil.rmtree(temp)
+else:
+    import mod_wot_quartermaster_lite_connector as m
 
 class Test(unittest.TestCase):
     def test_config_and_heartbeat(self):
@@ -28,7 +43,7 @@ class Test(unittest.TestCase):
             os.makedirs(os.path.join(game,'mods','2.4.2.1'));os.mkdir(dest)
             open(os.path.join(game,'version.xml'),'w').write('<root><version>2.4.2.1</version></root>')
             mods=os.path.join(game,'mods','2.4.2.1')
-            for other in ('connector.ini','master_connector.ini'):
+            for other in ('connector.ini','wot_master_connector.wotmod'):
                 open(os.path.join(mods,other),'w').write('untouched')
             token='a'*32
             open(os.path.join(mods,'quartermaster_lite.ini'),'w').write('[Connector]\nlite_path='+dest+'\nregion=eu\ninstallation='+token+'\n')
@@ -38,12 +53,12 @@ class Test(unittest.TestCase):
             self.assertEqual(json.load(open(p))['status'],'starting')
             c.tick();s=json.load(open(p));self.assertEqual(s['status'],'garage')
             self.assertEqual(s['selected_tank']['tank_id'],5953);self.assertEqual(len(s['account']),24)
-            self.assertEqual(s['revision'],2);self.assertEqual(s['installation'],token)
+            self.assertEqual(s['revision'],2);self.assertEqual(s['installation'],token);self.assertEqual(s['connector_version'],m.VERSION)
             helpers.isPlayerAccount=lambda:False
             c.tick();s=json.load(open(p));self.assertEqual(s['status'],'outside_garage')
             self.assertIsNone(s['account']);self.assertIsNone(s['selected_tank'])
             c.stop();self.assertEqual(json.load(open(p))['status'],'stopped')
-            for other in ('connector.ini','master_connector.ini'):
+            for other in ('connector.ini','wot_master_connector.wotmod'):
                 self.assertEqual(open(os.path.join(mods,other)).read(),'untouched')
             self.assertEqual(os.listdir(dest),['connector.json'])
         finally:os.chdir(old);shutil.rmtree(folder)

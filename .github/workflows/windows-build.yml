@@ -2,7 +2,8 @@ name: Lite Windows development build
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'connector-lite/**', 'assets/**', 'tests/**', 'module-src/**', 'tools/**', 'requirements.txt', 'version_info.txt', '.github/workflows/windows-build.yml']
+    # Connector-only changes use connector-release.yml; workflow-only edits can be dispatched manually.
+    paths: ['src/**', 'assets/**', 'tests/**', '!tests/test_connector.py', 'module-src/**', 'tools/**', '!tools/connector_manifest.py', 'requirements.txt', 'version_info.txt']
   workflow_dispatch:
 permissions:
   contents: read

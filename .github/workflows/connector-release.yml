@@ -1,0 +1,122 @@
+name: Lite independent Connector build and release
+on:
+  push:
+    branches: [main]
+    paths: ['connector-lite/**', 'tests/test_connector.py', 'tools/connector_manifest.py', '.github/workflows/connector-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lite-development-publication
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and validate exact uncompressed game package
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python build.py
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python test_connector.py
+          for p in connector-lite/*.wotmod; do
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/connector-lite:/work" -w /work python:2.7.18 python test_connector.py "$(basename "$p")"
+          done
+          mkdir connector-dist
+          cp connector-lite/*.wotmod connector-dist/
+          python tools/connector_manifest.py connector-dist
+          python -m unittest discover -s tests -p test_connector.py -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-connector
+          path: connector-dist/*
+          if-no-files-found: error
+  windows:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-connector
+          path: connector-dist
+      - name: Test with exact already-published Lite application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $manifest=Get-Content components.json -Raw | ConvertFrom-Json
+          $tag=($manifest.app.url -split '/')[-2]
+          gh release download $tag --repo itsr0b0tninja/WoTQuartermasterLite --dir dist --pattern 'WoTQuartermasterLite.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash dist/WoTQuartermasterLite.exe).Hash.ToLower() -ne $manifest.app.sha256) { throw 'Wrong published EXE' }
+          python -m unittest discover -s tests -p test_connector.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/smoke_connector.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  publish:
+    needs: [package,windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-connector
+          path: connector-dist
+      - name: Publish independently and verify before activating
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          python - <<'PY'
+          import pathlib,json,hashlib,zipfile,re
+          d=pathlib.Path('connector-dist'); e=json.loads((d/'connector-fixture.json').read_text())
+          old=json.loads(pathlib.Path('components.json').read_text())
+          v=e['version']; tag='connector-lite-v'+v
+          assert re.fullmatch(r'0\.\d+\.\d+',v)
+          assert tuple(map(int,v.split('.')))>tuple(map(int,old['connector']['version'].split('.')))
+          assert e['protocol']==1 and tuple(map(int,e['min_app_version'].split('.')))<=tuple(map(int,old['app']['version'].split('.')))
+          name='wot_quartermaster_lite_connector-'+v+'.wotmod'
+          assert e['url']=='https://github.com/itsr0b0tninja/WoTQuartermasterLite/releases/download/'+tag+'/'+name
+          p=d/name
+          assert len(p.read_bytes())==e['size'] and hashlib.sha256(p.read_bytes()).hexdigest()==e['sha256']
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['res/scripts/client/gui/mods/mod_wot_quartermaster_lite_connector.pyc']
+              info=z.infolist()[0]
+              assert z.testzip() is None and info.compress_type==zipfile.ZIP_STORED and info.file_size==info.compress_size
+          pathlib.Path('connector-tag').write_text(tag)
+          pathlib.Path('connector-name').write_text(name)
+          new=dict(old);new['connector']=e
+          pathlib.Path('next-components.json').write_text(json.dumps(new,indent=2)+'\n')
+          PY
+          TAG="$(cat connector-tag)"
+          NAME="$(cat connector-name)"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo 'Release already exists; refusing overwrite'; exit 1; fi
+          gh release create "$TAG" "connector-dist/$NAME" --target "$GITHUB_SHA" --title "Connector Lite ${TAG#connector-lite-v}" --prerelease --notes "Independent Connector update. Match the proven uncompressed wotmod format. Automated package, source and existing Windows EXE tests passed. Live game acceptance pending."
+          mkdir verified
+          gh release download "$TAG" --dir verified --pattern "$NAME"
+          cmp "connector-dist/$NAME" "verified/$NAME"
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          cp next-components.json components.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add components.json
+          git commit -m "Publish verified $TAG [skip ci]"
+          git push origin HEAD:main
+          gh api "repos/$GITHUB_REPOSITORY/contents/components.json" --jq .content | base64 -d > verified/manifest.json
+          cmp components.json verified/manifest.json

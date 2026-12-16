@@ -10,7 +10,7 @@ try: import ConfigParser as configparser
 except ImportError: import configparser
 try: text_type=unicode
 except NameError: text_type=str
-VERSION='0.1.0'
+VERSION='0.1.1'
 INTERVAL=5.0
 
 def log(message):
