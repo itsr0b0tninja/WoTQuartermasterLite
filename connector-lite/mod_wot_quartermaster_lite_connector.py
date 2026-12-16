@@ -10,7 +10,7 @@ try: import ConfigParser as configparser
 except ImportError: import configparser
 try: text_type=unicode
 except NameError: text_type=str
-VERSION='0.1.2'
+VERSION='0.1.3'
 INTERVAL=5.0
 
 def log(message):
@@ -109,6 +109,28 @@ def account_name(player):
         return name
     except Exception:return None
 
+# Reuse Full's synced cache.items.stats field names and integer/boolean semantics.
+try: integer_types=(int,long)
+except NameError: integer_types=(int,)
+RESOURCE_FIELDS=(('credits','credits'),('gold','gold'),('bonds','crystal'),('free_xp','freeXP'))
+def account_resources(cache):
+    data=dict((k,None) for k in ('credits','gold','bonds','free_xp','premium','premium_expiry'))
+    try:stats=cache.items.stats
+    except Exception:return data
+    def number(attr):
+        try:
+            value=getattr(stats,attr)
+            if isinstance(value,integer_types) and not isinstance(value,bool) and 0<=value<=9007199254740991:return int(value)
+        except Exception:pass
+        return None
+    for key,attr in RESOURCE_FIELDS:data[key]=number(attr)
+    try:
+        value=stats.isPremium
+        if isinstance(value,bool):data['premium']=value
+    except Exception:pass
+    if data['premium'] is True:data['premium_expiry']=number('activePremiumExpiryTime')
+    return data
+
 def selected_tank(current):
     if not current.isPresent():return None
     veh=current.item
@@ -122,12 +144,12 @@ class Connector(object):
     def __init__(self):
         self.active=False;self.callback=None;self.cfg=None
         self.session=None;self.revision=0
-    def publish(self,status,account=None,tank=None,error=None,username=None):
+    def publish(self,status,account=None,tank=None,error=None,username=None,resources=None):
         dest,region,token,version=self.cfg
         self.revision+=1
         atomic_write(os.path.join(dest,'connector.json'),dict(schema=1,connector_version=VERSION,installation=token,
             region=region,game_version=version,session=self.session,revision=self.revision,heartbeat_at=time.time(),
-            status=status,account=account,username=username,selected_tank=tank,error=error))
+            status=status,account=account,username=username,resources=resources,selected_tank=tank,error=error))
     def tick(self):
         self.callback=None
         if not self.active:return
@@ -140,9 +162,9 @@ class Connector(object):
                 cache=dependency.instance(IItemsCache)
                 if cache is None or cache.waitForSync or not cache.isSynced():self.publish('waiting_for_sync')
                 else:
-                    player=BigWorld.player();key=account_key(player);username=account_name(player)
-                    try:self.publish('garage',key,selected_tank(g_currentVehicle),username=username)
-                    except Exception as exc:self.publish('garage',key,None,type(exc).__name__,username=username)
+                    player=BigWorld.player();key=account_key(player);username=account_name(player);resources=account_resources(cache)
+                    try:self.publish('garage',key,selected_tank(g_currentVehicle),username=username,resources=resources)
+                    except Exception as exc:self.publish('garage',key,None,type(exc).__name__,username=username,resources=resources)
         except Exception as exc:
             try:self.publish('error',error=type(exc).__name__)
             except Exception:pass

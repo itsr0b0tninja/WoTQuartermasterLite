@@ -10,6 +10,8 @@ sys.modules['BigWorld']=bw
 helpers=types.ModuleType('helpers')
 helpers.isPlayerAccount=lambda:True
 cache=types.ModuleType('cache');cache.waitForSync=False;cache.isSynced=lambda:True
+stats=namedtuple('Stats','credits gold crystal freeXP isPremium activePremiumExpiryTime')(1450000,250,3200,12450,True,1900000000)
+cache.items=namedtuple('Items','stats')(stats)
 helpers.dependency=namedtuple('Dependency','instance')(lambda cls:cache)
 sys.modules['helpers']=helpers
 for n in ('skeletons','skeletons.gui','skeletons.gui.shared'):
@@ -55,13 +57,18 @@ class Test(unittest.TestCase):
             self.assertEqual(s['selected_tank']['tank_id'],5953);self.assertEqual(len(s['account']),24)
             self.assertEqual(s['revision'],2);self.assertEqual(s['installation'],token);self.assertEqual(s['connector_version'],m.VERSION)
             self.assertEqual(s['username'],u'Test_Player');self.assertEqual(s['account'],m.account_key(bw.player()))
+            self.assertEqual(s['resources'],dict(credits=1450000,gold=250,bonds=3200,free_xp=12450,premium=True,premium_expiry=1900000000))
+            cache.items=namedtuple('Items','stats')(stats._replace(credits=0,gold=True,isPremium=False))
+            values=m.account_resources(cache);self.assertEqual(values['credits'],0);self.assertIsNone(values['gold']);self.assertFalse(values['premium']);self.assertIsNone(values['premium_expiry'])
+            cache.items=namedtuple('Items','stats')(object());self.assertTrue(all(v is None for v in m.account_resources(cache).values()))
+            cache.items=namedtuple('Items','stats')(stats)
             old_key=s['account'];bw.player=lambda:namedtuple('Player','databaseID name')(123,u'Renamed_Player')
             c.tick();s=json.load(open(p));self.assertEqual(s['username'],u'Renamed_Player');self.assertEqual(s['account'],old_key)
             bw.player=lambda:namedtuple('Player','databaseID')(123)
             c.tick();s=json.load(open(p));self.assertIsNone(s['username']);self.assertEqual(s['status'],'garage');self.assertEqual(s['account'],old_key)
             helpers.isPlayerAccount=lambda:False
             c.tick();s=json.load(open(p));self.assertEqual(s['status'],'outside_garage')
-            self.assertIsNone(s['account']);self.assertIsNone(s['username']);self.assertIsNone(s['selected_tank'])
+            self.assertIsNone(s['account']);self.assertIsNone(s['username']);self.assertIsNone(s['selected_tank']);self.assertIsNone(s['resources'])
             c.stop();self.assertEqual(json.load(open(p))['status'],'stopped')
             for other in ('connector.ini','wot_master_connector.wotmod'):
                 self.assertEqual(open(os.path.join(mods,other)).read(),'untouched')

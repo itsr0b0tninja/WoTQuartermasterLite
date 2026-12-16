@@ -166,7 +166,7 @@ def make_settings(w,label,panel):
     actions(b,[('clean_cache','Clear cache'),('clean_updates','Clean updates')],True)
     b=section('User data backup','recovery')
     w.backup_details=label('Latest verified backup: checking…','muted'); b.addWidget(w.backup_details)
-    b.addWidget(label('One verified settings/preferences backup every 24 hours. No historical backup collection.','muted'))
+    b.addWidget(label('One verified settings, preferences and account profiles backup every 24 hours. No historical backup collection.','muted'))
     actions(b,[('backup_now','Replace backup now'),('restore_backup','Restore backup')],True)
     b=section('Software recovery','recovery')
     b.addWidget(label('Restore only the immediately previous verified working software version. Your preferences are retained.','muted'))
@@ -446,7 +446,7 @@ class Maintenance:
             else: self.w.module_status('Cache cleanup complete')
         self.start('Cleaning replaceable files',lambda:(clear_redundant if updates else clear_cache)(self.root),done)
     def backup(self,manual):
-        if manual and not self.confirm('Replace rolling backup','Replace the current backup with a verified snapshot of current settings and module preferences?'): return
+        if manual and not self.confirm('Replace rolling backup','Replace the current backup with a verified snapshot of current settings, module preferences and account profiles?'): return
         def job():
             if manual or backup_due(self.root):
                 setup_logging(self.root)
@@ -457,7 +457,7 @@ class Maintenance:
             self.store.log.info('BACKUP_VERIFIED')
         self.start('Checking rolling backup',job,done)
     def restore(self):
-        if not self.confirm('Restore backup','Restore the latest settings and module preferences on the next startup? Lite will close.'): return
+        if not self.confirm('Restore backup','Restore the latest settings, module preferences and account profiles on the next startup? Lite will close.'): return
         def done(_): self.w.close()
         self.start('Validating backup for restore',lambda:stage_restore(self.root),done)
     def rollback(self):

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
 from core.foundation import VERSION, COPYRIGHT, bundled_assets, CATEGORIES
 from ui.preferences import make_settings
 
-PAGES = {'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
+PAGES = {'Account': ('Account overview', '0.2.3'), 'Advisor': ('Activity Advisor', '0.6.x'), 'Activities': ('Activities', '0.6.0'),
          'Progression': ('Progression', '0.7.x'), 'Garage': ('Garage', '0.3.0'),
          'Tech Tree': ('Tech Tree', '0.3.3'), 'Crew': ('Crew and barracks', '0.3.2'),
          'Items': ('Items', '0.3.1'), 'History': ('Match history and session statistics', '0.4.x'),
@@ -75,6 +75,7 @@ class Window(QMainWindow):
         for n in ('Program Settings','App Settings'):
             h.addWidget(self.nav_button(n))
         self.account_status=label('Account\nNot connected','muted');self.account_status.setTextFormat(Qt.TextFormat.PlainText);h.addWidget(self.account_status); l.addWidget(header)
+        self.resource_bar=label('Credits —   |   Gold —   |   Bonds —   |   Free XP —','muted');self.resource_bar.setContentsMargins(16,4,16,4);l.addWidget(self.resource_bar)
         nav = QFrame(); nav.setObjectName('navigation'); row=QHBoxLayout(nav); row.setContentsMargins(12,6,12,6)
         for n in list(PAGES)[:-2]: row.addWidget(self.nav_button(n))
         self.nav_layout=row; self.module_factories={}
@@ -82,7 +83,7 @@ class Window(QMainWindow):
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); scroll.setFixedHeight(65); l.addWidget(scroll)
         self.stack=QStackedWidget(); self.pages={}; l.addWidget(self.stack,1)
         for n,(title,version) in PAGES.items():
-            page=self.advisor() if n=='Advisor' else make_settings(self,label,panel) if n=='App Settings' else self.placeholder(title,'Gameplay settings will be added with their features' if n=='Program Settings' else version)
+            page=self.account_page() if n=='Account' else self.advisor() if n=='Advisor' else make_settings(self,label,panel) if n=='App Settings' else self.placeholder(title,'Gameplay settings will be added with their features' if n=='Program Settings' else version)
             if n=='App Settings': area=page
             else:
                 area=QScrollArea(); area.setWidgetResizable(True); area.setWidget(page)
@@ -94,6 +95,42 @@ class Window(QMainWindow):
         self.connector_indicator.clicked.connect(lambda:(self.navigate('App Settings'),self.select_settings('connector')))
         self.update_indicator=QPushButton('Updates'); self.update_indicator.setStyleSheet('padding: 2px 8px;'); self.statusBar().addPermanentWidget(self.update_indicator)
         self.statusBar().addPermanentWidget(label('v'+VERSION+'  |  © '+COPYRIGHT,'muted'))
+
+    def account_page(self):
+        page=QWidget(); l=QVBoxLayout(page);l.setContentsMargins(16,16,16,16)
+        w,b=panel('Active account');self.account_title=label('No account','heading');b.addWidget(self.account_title)
+        self.account_sync=label('Waiting for connection','muted');b.addWidget(self.account_sync)
+        self.account_balances={}
+        for key,title in (('credits','Credits'),('gold','Gold'),('bonds','Bonds'),('free_xp','Free XP'),('premium','Premium account'),('premium_expiry','Premium expiry')):
+            row=QHBoxLayout();row.addWidget(label(title,'muted'));row.addStretch()
+            item=label('—');self.account_balances[key]=item;row.addWidget(item);b.addLayout(row)
+        l.addWidget(w)
+        w,b=panel('Recognised accounts');self.account_list=label('No accounts detected','muted');b.addWidget(self.account_list)
+        b.addWidget(label('Accounts are automatically recognised when you log into World of Tanks.','muted'));l.addWidget(w);l.addStretch()
+        return page
+
+    def render_account(self,accounts,report):
+        from datetime import datetime
+        p,live,fresh,warning=accounts.view()
+        def stamp(t):
+            try:return datetime.fromtimestamp(t).strftime('%d/%m/%Y %H:%M:%S')
+            except (OSError,ValueError,OverflowError):return 'Unavailable'
+        state='Connected' if live else 'Offline' if p else 'Waiting for connection'
+        name=(p['username'] or 'Username unavailable') if p else 'No account'
+        title=name+(' · '+p['key'].split('-')[0].upper() if p else '')
+        self.account_status.setText(title+'\n'+state)
+        self.account_title.setText(title)
+        self.account_sync.setText(warning or (state+' · Last synchronised: '+stamp(p['last_sync']) if p else state))
+        def value(key):
+            v=p['resources'][key] if p else None
+            if key=='premium_expiry' and p and p['resources']['premium'] is False:return 'Not applicable'
+            if v is None:return 'Unavailable'
+            text=('Active' if v else 'Inactive') if key=='premium' else stamp(v) if key=='premium_expiry' else f'{v:,}'
+            return text+(' (cached)' if not live or key not in fresh else '')
+        for key,item in self.account_balances.items():item.setText(value(key))
+        self.resource_bar.setText('   |   '.join(title+' '+value(key) for key,title in (('credits','Credits'),('gold','Gold'),('bonds','Bonds'),('free_xp','Free XP'))))
+        rows=accounts.summaries()
+        self.account_list.setText('\n'.join((row['username'] or 'Username unavailable')+' · '+key.split('-')[0].upper()+' · '+stamp(row['last_sync']) for key,row in sorted(rows.items())) or 'No accounts detected')
 
     def software_settings(self):
         page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(16,16,16,16)

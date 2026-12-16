@@ -36,6 +36,7 @@ class Tests(unittest.TestCase):
         now=time.time()
         s=dict(schema=1,connector_version=self.c.state()['current']['version'],installation=self.c.owner,region='eu',game_version='2.4.2.1',session=sid,revision=rev,heartbeat_at=now,status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)|kw
         if tuple(map(int,s['connector_version'].split('.')))>=(0,1,2):s['username']='Test_Player' if s['status']=='garage' else None
+        if tuple(map(int,s['connector_version'].split('.')))>=(0,1,3):s['resources']=dict(credits=1450000,gold=250,bonds=3200,free_xp=12450,premium=True,premium_expiry=1900000000) if s['status']=='garage' else None
         s.update(kw)
         (self.c.folder/'connector.json').write_text(json.dumps(s))
         return now
@@ -84,6 +85,9 @@ class Tests(unittest.TestCase):
         self.c.uninstall()
         old=self.make('0.1.1');self.c.set_available(old);self.c.install()
         r=self.c.poll(self.snapshot());self.assertEqual(r['state'],'Connected');self.assertEqual(r['account'],'a'*24);self.assertIsNone(r['username'])
+        self.c.uninstall()
+        old=self.make('0.1.2');self.c.set_available(old);self.c.install()
+        r=self.c.poll(self.snapshot());self.assertEqual(r['state'],'Connected');self.assertEqual(r['username'],'Test_Player');self.assertIsNone(r['resources'])
         self.c.uninstall();self.others()
     def test_duplicate_lite_mod_guard(self):
         other=self.mods/'another-lite.wotmod'

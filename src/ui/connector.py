@@ -6,11 +6,13 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog,QMessageBox
 from core.connector import Connector,detect_game,version,entry,MOD,INI,config_bytes
 from core.modules import Transport
+from core.accounts import Accounts,FIELDS
 
 class ConnectorController:
     def __init__(self,w,maintenance,smoke):
         self.w=w;self.m=maintenance;self.smoke=smoke
         self.core=Connector(maintenance.root,maintenance.store.log)
+        self.accounts=Accounts(maintenance.root,maintenance.store.log);w.accounts=self.accounts
         self.worker=None;self.results=queue.Queue()
         self.timer=QTimer(w);self.timer.setInterval(5000);self.timer.timeout.connect(self.poll)
         self.delivery=QTimer(w);self.delivery.setInterval(100);self.delivery.timeout.connect(self.deliver)
@@ -25,6 +27,7 @@ class ConnectorController:
     def close(self):
         self.timer.stop();self.delivery.stop()
         if self.worker:self.worker.join(timeout=9)
+        self.accounts.close()
     def poll(self):
         if self.smoke or self.worker or self.m.busy or self.m.updates.busy or self.m.updates.health:return
         def work():
@@ -61,7 +64,9 @@ class ConnectorController:
                'outside garage' if status=='Outside garage' else 'waiting')
         w.connector_header.setText('Connector: '+short)
         w.connector_indicator.setText('Connector: '+('update available' if upgrade else short))
-        w.account_status.setText('Account\n'+(i.get('username') or ('Connected' if i.get('account') else 'Not connected')))
+        if not self.m.busy and not self.m.updates.health:
+            if self.accounts.apply(i):w.statusBar().showMessage('New account profile saved',5000)
+        w.render_account(self.accounts,i)
         idle=not self.m.busy and not self.m.updates.busy and not self.m.updates.health
         w.connector_install.setEnabled(idle and bool(game))
         w.connector_install.setText('Install Connector' if not installed else 'Install update' if upgrade else 'Reinstall Connector')
@@ -134,6 +139,7 @@ def compiled_connector_smoke(w,fixture):
     assert (mods/MOD).read_bytes()==raw and (mods/INI).read_bytes()==config_bytes(c.folder,'eu',c.owner)
     s=dict(schema=1,connector_version=e['version'],installation=c.owner,region='eu',game_version=patch,session='b'*32,revision=1,heartbeat_at=time.time(),status='garage',account='a'*24,selected_tank={'tank_id':5953,'name':'AMX 38'},error=None)
     if version(e['version'])>=version('0.1.2'):s['username']='Test_Player'
+    if version(e['version'])>=version('0.1.3'):s['resources']=dict(credits=1450000,gold=250,bonds=3200,free_xp=12450,premium=True,premium_expiry=1900000000)
     (c.folder/'connector.json').write_text(json.dumps(s));r=c.poll();assert r['state']=='Connected'
     w.navigate('App Settings');w.select_settings('connector');ctrl.refresh(r)
     from PySide6.QtWidgets import QApplication
@@ -142,8 +148,20 @@ def compiled_connector_smoke(w,fixture):
     if version(e['version'])>=version('0.1.2'):
         assert 'Account: Test_Player' in w.connector_details.text() and 'Test_Player' in w.account_status.text()
         assert 'a'*24 not in w.connector_details.text()
-    s.update(revision=2,status='outside_garage',account=None,selected_tank=None,heartbeat_at=time.time())
+    if version(e['version'])>=version('0.1.3'):
+        original=s['resources'].copy()
+        s.update(revision=2,account='c'*24,username='Other_Player',resources=original|{'credits':42},heartbeat_at=time.time())
+        (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        assert 'Other_Player' in w.account_status.text() and w.account_balances['credits'].text()=='42'
+        s.update(revision=3,account='a'*24,username='Test_Player',resources=original|{'credits':None},heartbeat_at=time.time())
+        (c.folder/'connector.json').write_text(json.dumps(s));ctrl.refresh(c.poll())
+        assert w.account_balances['credits'].text()=='1,450,000 (cached)' and len(ctrl.accounts.summaries())==2
+    s.update(revision=s['revision']+1,status='outside_garage',account=None,selected_tank=None,heartbeat_at=time.time())
     if 'username' in s:s['username']=None
+    if 'resources' in s:s['resources']=None
+    w.navigate('Account');assert 'Test_Player' in w.account_title.text()
+    if version(e['version'])>=version('0.1.3'):assert '1,450,000' in w.account_balances['credits'].text()
+    w.navigate('App Settings');w.select_settings('connector')
     (c.folder/'connector.json').write_text(json.dumps(s));assert c.poll()['state']=='Outside garage'
     # Actual button, maintenance worker and visible success dialog, not a direct core call.
     observed=[]
@@ -166,5 +184,7 @@ def compiled_connector_smoke(w,fixture):
     c.repair();c.verify()
     c.uninstall();assert not (mods/MOD).exists() and not (mods/INI).exists()
     assert all(p.read_bytes()==b for p,b in others.items())
-    assert list((root/'accounts').iterdir())==[]
     ctrl.refresh()
+    from core.accounts import Accounts
+    saved=Accounts(root,w.logger);assert saved.profile['username']=='Test_Player' and not saved.live
+    assert 'Offline' in w.account_status.text()
