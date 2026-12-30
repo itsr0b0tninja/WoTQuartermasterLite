@@ -1,0 +1,157 @@
+name: Retain latest successful build artifacts
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/artifact-retention.yml']
+  workflow_run:
+    workflows: ["Lite automatic development publication","Lite independent Connector build and release","Lite v0.1.3 updater test only"]
+    types: [completed]
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: artifact-retention
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      POLICY_CONFIG: '{"branch":"main","triggers":["Lite automatic development publication","Lite independent Connector build and release","Lite v0.1.3 updater test only"],"groups":[{"path":"windows-build.yml","branch":"main","primary":"^lite-windows-v","required":["^connector-lite-tested$"],"releaseAsset":"WoTQuartermasterLite.exe"},{"path":"connector-release.yml","branch":"main","primary":"^tested-connector$","releaseAssetPattern":"^wot_quartermaster_lite_connector-.*\\.wotmod$"},{"path":"updater-live-test.yml","branch":"main","primary":"^lite-live-updater-test$","releaseAsset":"WoTQuartermasterLite.exe"}],"repository":"itsr0b0tninja/WoTQuartermasterLite","initial":{"16982041343":[50779936,49761882463],"16980168626":[5531,49761882463],"16973917698":[50762105,49744676776],"16973068308":[5531,49744676776],"16972440037":[50750461,49738282960],"16970799738":[4923,49738282960],"16969858888":[4923,49737608748],"16969259167":[4632,49733987489],"16675571609":[4730,49112588943],"16675399725":[50748568,49112588943],"16674856941":[4730,49110986580],"16674274092":[4730,49111131037],"16665051270":[50475670,49086662896],"16664169486":[50477085,49086903898],"16604879096":[49520485,48948179811],"16604098612":[49512819,48944931898],"16601411382":[49372944,48938034517],"16600892926":[49370526,48936871877],"16596345383":[49340443,48926868807],"16590257747":[49163697,48914950223]},"keep":{"16988951177":[50814313,49776736888],"16987374740":[8651,49776736888]}}'
+    steps:
+      - name: Revalidate and remove only superseded Actions artifacts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, json, re, urllib.request, urllib.error, time, base64
+          from collections import defaultdict
+          CFG = json.loads(os.environ["POLICY_CONFIG"])
+          REPO = os.environ["GITHUB_REPOSITORY"]
+          if REPO != CFG["repository"] or os.environ["GITHUB_REF"] != "refs/heads/" + CFG["branch"]:
+              raise SystemExit("Unexpected repository or ref: no changes")
+          ROOT = "https://api.github.com/repos/" + REPO
+          RUN_ID = int(os.environ["GITHUB_RUN_ID"])
+          def api(path, method="GET"):
+              req = urllib.request.Request(ROOT + path, method=method, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = response.read()
+                  return json.loads(data) if data else None
+          def pages(path, key=None):
+              output = []
+              for i in range(1, 1001):
+                  sep = "&" if "?" in path else "?"
+                  raw = api(path + sep + "per_page=100&page=" + str(i))
+                  rows = raw[key] if key else raw
+                  output.extend(rows)
+                  if len(rows) < 100:
+                      return output
+              raise RuntimeError("Pagination limit; no cleanup")
+          def idle():
+              for status in ("queued", "in_progress", "requested", "waiting", "pending"):
+                  for r in pages("/actions/runs?status=" + status, "workflow_runs"):
+                      if r["id"] != RUN_ID:
+                          print("Deferred: other run active", r["id"], status)
+                          return False
+              return True
+          def artifacts():
+              return {a["id"]: a for a in pages("/actions/artifacts", "artifacts")}
+          def signature(a):
+              return [a["size_in_bytes"], a["workflow_run"]["id"]]
+          def delete_set(ids):
+              if not ids:
+                  print("Nothing to delete")
+                  return
+              if not idle():
+                  return
+              live = artifacts()
+              if any(i not in live or signature(live[i]) != signature(snapshot[i]) for i in ids):
+                  raise RuntimeError("Artifact inventory changed; cleanup aborted")
+              for i in sorted(ids):
+                  if not idle():
+                      print("Stopped because another workflow started")
+                      return
+                  print("Deleting superseded artifact", i, live[i]["name"])
+                  api("/actions/artifacts/" + str(i), "DELETE")
+              print("Deleted", len(ids), "approved superseded artifacts")
+          if not idle():
+              raise SystemExit(0)
+          snapshot = artifacts()
+          initial = {int(i): v for i,v in CFG["initial"].items()}
+          approved = {int(i): v for i,v in CFG["keep"].items()}
+          remaining = set(initial) & set(snapshot)
+          if remaining:
+              if set(snapshot) - set(initial) - set(approved):
+                  raise RuntimeError("New artifacts since approval; initial cleanup requires review")
+              if any(i not in snapshot or snapshot[i]["expired"] or signature(snapshot[i]) != s for i,s in approved.items()):
+                  raise RuntimeError("Protected artifact missing or changed; initial cleanup stopped")
+              if any(signature(snapshot[i]) != initial[i] for i in remaining):
+                  raise RuntimeError("Approved deletion artifact changed")
+              delete_set(remaining)
+              raise SystemExit(0)
+          # Only known production workflow paths and same-repository approved branches are eligible.
+          # No source checkout, no processing downloaded artifacts, and no PR code execution.
+          catalog = defaultdict(list)
+          for a in snapshot.values():
+              if not a["expired"] and a.get("workflow_run"):
+                  catalog[a["workflow_run"]["id"]].append(a)
+          runs = {}
+          for rid in catalog:
+              runs[rid] = api("/actions/runs/" + str(rid))
+          pins = set()
+          for path in CFG.get("pinFiles", []):
+              data = api("/contents/" + path + "?ref=" + CFG["branch"])
+              content = base64.b64decode(data["content"]).decode()
+              for m in re.finditer(r"ACCEPTED_ARTIFACT:\s*['\"]?(\d+)", content):
+                  pins.add(int(m.group(1)))
+          # The release gate prevents removal of older builds while publication of a replacement is pending.
+          releases = pages("/releases") if any("releaseAsset" in g or "releaseAssetPattern" in g for g in CFG["groups"]) else []
+          def eligible(run, group):
+              if run.get("path","").split("@")[0] != ".github/workflows/" + group["path"]:
+                  return False
+              if (run.get("head_repository") or {}).get("full_name") != REPO or run.get("event") == "pull_request":
+                  return False
+              branch = run.get("head_branch") or ""
+              return branch == group.get("branch") if "branch" in group else bool(re.fullmatch(group["branchPattern"], branch))
+          def published(run, group):
+              pattern = group.get("releaseAssetPattern")
+              exact = group.get("releaseAsset")
+              if not pattern and not exact:
+                  return True
+              return any(not r["draft"] and r["target_commitish"] == run["head_sha"] and any(
+                  a["name"] == exact or (pattern and re.fullmatch(pattern,a["name"])) for a in r["assets"]) for r in releases)
+          delete = set()
+          protected = set(pins)
+          # Protect pinned artifact's entire run.
+          for p in pins:
+              if p in snapshot:
+                  protected.update(a["id"] for a in catalog[snapshot[p]["workflow_run"]["id"]])
+          for group in CFG["groups"]:
+              group_runs = [(runs[rid], arr) for rid,arr in catalog.items() if eligible(runs[rid],group)]
+              good = []
+              for run, arr in group_runs:
+                  names = [a["name"] for a in arr]
+                  if (run["status"] == "completed" and run["conclusion"] == "success"
+                      and any(re.search(group["primary"],n) for n in names)
+                      and all(any(re.search(pattern,n) for n in names) for pattern in group.get("required", []))
+                      and published(run,group)):
+                      good.append((run,arr))
+              if not good:
+                  continue
+              winner, arr = max(good, key=lambda x: (x[0]["created_at"], x[0]["id"]))
+              protected.update(a["id"] for a in arr)
+              print("Retaining successful build", winner["id"], group["path"])
+              for run, rows in group_runs:
+                  if run["status"] == "completed" and (run["created_at"], run["id"]) < (winner["created_at"],winner["id"]):
+                      delete.update(a["id"] for a in rows)
+          # Do not remove historical initial protected IDs without a replacement in that exact production lineage.
+          delete_set(delete - protected)
+          
+          PY
